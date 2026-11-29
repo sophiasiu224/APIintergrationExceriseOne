@@ -59,6 +59,7 @@ FIELD_PATTERNS: dict[str, str] = {
     "http_status": r"[0-9]{3}",
     "reason": r"[A-Za-z0-9_]{1,64}",
     "count": r"[0-9]{1,9}",
+    "run_outcome": r"(success|partial|failed|aborted)",  # on run end entries
 }
 _PATTERNS = {k: re.compile(v) for k, v in FIELD_PATTERNS.items()}
 GENESIS = "0" * 64

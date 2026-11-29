@@ -114,12 +114,16 @@ class IssueRef:
     labels: list[str] = field(default_factory=list)
     state: str = "open"
     locked: bool = False
+    author: str | None = None  # user.login, only compared
 
 
 @dataclass
 class CommentRef:
     id: int
     body: str
+    author: str | None = None  # user.login, only compared, never printed
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 def _parse_issue(raw: Any) -> IssueRef | None:
@@ -151,8 +155,28 @@ def _parse_issue(raw: Any) -> IssueRef | None:
     if not isinstance(locked, bool):
         raise LookupFailed("GITHUB_BAD_ISSUE_SHAPE")
     return IssueRef(
-        number=number, title=title, body=body or "", labels=names, state=state, locked=locked
+        number=number,
+        title=title,
+        body=body or "",
+        labels=names,
+        state=state,
+        locked=locked,
+        author=_login(raw),
     )
+
+
+_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}(\[bot\])?$")
+_ISO = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+
+
+def _login(raw: dict) -> str | None:
+    user = raw.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) and _LOGIN.fullmatch(login) else None
+
+
+def _iso(value) -> str | None:
+    return value if isinstance(value, str) and _ISO.fullmatch(value) else None
 
 
 class GitHubClient:
@@ -298,7 +322,15 @@ class GitHubClient:
             body = raw.get("body") if isinstance(raw, dict) else None
             if not isinstance(cid, int) or not (body is None or isinstance(body, str)):
                 raise LookupFailed("GITHUB_BAD_COMMENT_SHAPE")
-            out.append(CommentRef(id=cid, body=body or ""))
+            out.append(
+                CommentRef(
+                    id=cid,
+                    body=body or "",
+                    author=_login(raw),
+                    created_at=_iso(raw.get("created_at")),
+                    updated_at=_iso(raw.get("updated_at")),
+                )
+            )
         return out
 
     def list_label_names(self) -> set[str]:

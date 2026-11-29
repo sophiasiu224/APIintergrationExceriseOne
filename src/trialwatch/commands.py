@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 from dataclasses import dataclass
@@ -24,6 +25,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from trialwatch import config
+from trialwatch.audittrail.verify import (
+    anchors_from_comments,
+    problems,
+    verify_log,
+    write_summary,
+)
 from trialwatch.audittrail.writer import AuditFailure, AuditTrail
 from trialwatch.lock import LockHeld, RunLock
 from trialwatch.quarantine import QuarantineWriter, validate_items
@@ -49,6 +56,7 @@ class Paths:
     audit: str = "audit"
     reports: str = "reports"
     dead_letter: str = "dead-letter"
+    evidence: str = "evidence"
 
 
 def new_run_id() -> str:
@@ -97,8 +105,19 @@ def run_setup_command(args, gh_factory=None, paths: Paths | None = None, sleep=N
             report = ExceptionReport(paths.reports, run_id)
             audit.append("run", "info", op="setup-start")
             kwargs = {"sleep": sleep} if sleep else {}
-            res = run_setup(gh, audit, report, args.apply, **kwargs)
-            audit.append("run", "info", op="setup-end", count=audit.count)
+            try:
+                res = run_setup(gh, audit, report, args.apply, **kwargs)
+            except GitHubError as exc:
+                _safe_end(audit, exc.code, op="setup-end")
+                raise
+            ok = not res.failures and not report.total
+            audit.append(
+                "run",
+                "info",
+                op="setup-end",
+                count=audit.count,
+                run_outcome="success" if ok else "partial",
+            )
     except LockHeld as exc:
         summary.update(outcome="aborted", error=exc.code)
         _emit(summary)
@@ -174,12 +193,12 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         try:
             fetched = (ctgov or CtGovClient()).fetch_all()
         except SourceConfigError as exc:
-            audit.append("run", "error", op="sync-end", reason=exc.code)
+            _safe_end(audit, exc.code)
             summary.update(outcome="aborted", error=exc.code)
             _emit(summary)
             return EXIT_CONFIG
         except SourceError as exc:
-            audit.append("run", "error", op="sync-end", reason=exc.code)
+            _safe_end(audit, exc.code)
             summary.update(outcome="aborted", error=exc.code)
             _emit(summary)
             return EXIT_ABORTED
@@ -202,7 +221,7 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         if anchor is None:
             report.add("ANCHOR_MISSING")
         if args.apply and (missing or anchor is None):
-            audit.append("run", "error", op="sync-end", reason="SETUP_REQUIRED")
+            _safe_end(audit, "SETUP_REQUIRED")
             summary.update(
                 outcome="aborted", error="SETUP_REQUIRED", exceptions=dict(report.counts)
             )
@@ -213,14 +232,14 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         try:
             pending = PendingCreates(paths.state)
         except PendingCorrupt as exc:
-            audit.append("run", "error", op="sync-end", reason=str(exc))
+            _safe_end(audit, str(exc))
             summary.update(outcome="aborted", error=str(exc))
             _emit(summary)
             return EXIT_CONFIG
         try:
             pending.reconcile(index, report, args.apply)
         except PendingCorrupt as exc:
-            audit.append("run", "error", op="sync-end", reason=str(exc))
+            _safe_end(audit, str(exc))
             summary.update(outcome="aborted", error=str(exc))
             _emit(summary)
             return EXIT_CONFIG
@@ -250,7 +269,6 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         anchored = None
         if args.apply:
             anchored = post_anchor(gh, audit, report, anchor, run_id, settings.code_version)
-        audit.append("run", "info", op="sync-end", count=audit.count)
     except GitHubConfigError as exc:
         _safe_end(audit, exc.code)
         summary.update(outcome="aborted", error=exc.code, http_status=exc.status)
@@ -309,12 +327,117 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         summary["outcome"], code = "partial", EXIT_FAILURES
     else:
         summary["outcome"], code = "success", EXIT_OK
+    run_outcome = {"incomplete": "failed"}.get(summary["outcome"], summary["outcome"])
+    try:
+        audit.append("run", "info", op="sync-end", count=audit.count, run_outcome=run_outcome)
+    except AuditFailure as exc:
+        summary.update(outcome="aborted", error=str(exc))
+        _emit(summary)
+        return EXIT_INTERNAL
+    summary["audit"]["entries_this_run"] = audit.count
+    if args.apply:
+        # Option B: every apply run ends with a full verification (chain + anchors).
+        verified = _verify(paths, gh, report)
+        summary["verify"] = {
+            "file": verified["file"],
+            "chain_verified": verified["chain_verified"],
+            "anchors_verified": verified["anchors_verified"],
+            "issues": [i["code"] for i in verified["issues"]],
+            "duplicate_creates": len(verified["duplicate_creates"]),
+        }
+        if problems(verified) and code == EXIT_OK:
+            summary["outcome"], code = "partial", EXIT_FAILURES
     _emit(summary)
     return code
 
 
-def _safe_end(audit: AuditTrail, code: str) -> None:
+def _safe_end(audit: AuditTrail, code: str, op: str = "sync-end") -> None:
     try:
-        audit.append("run", "error", op="sync-end", reason=code)
+        audit.append("run", "error", op=op, reason=code, run_outcome="aborted")
     except AuditFailure:
         pass
+
+
+def _verify(paths: Paths, gh: GitHubClient | None, report: ExceptionReport) -> dict:
+    """Verify the trail; with a client, also compare the anchors. Writes the evidence
+    summary and returns it with its path under "file".
+
+    Any previous summary is removed first, so a crash can never leave stale evidence that
+    still passes the checker (re-review F3). Anchor comments only count if they were
+    written by the anchor issue's author and never edited (F2). Untrusted ones are
+    dropped and reported as ANCHOR_FOREIGN_AUTHOR or ANCHOR_EDITED. Residual risk: the
+    same token could still forge both trail and anchors (docs/access-and-secrets.md §2).
+    """
+    path = os.path.join(paths.evidence, "audit-summary.json")
+    if os.path.exists(path):
+        os.remove(path)
+    anchors = None
+    extra: list[dict] = []
+    if gh is not None:
+        try:
+            number, _locked = find_anchor(gh, report)
+            if number is None:
+                extra.append({"code": "ANCHOR_ISSUE_MISSING", "line": None})
+                anchors = []
+            else:
+                owner = gh.get_issue(number).author
+                trusted = []
+                for c in gh.list_comments(number):
+                    if not anchors_from_comments([c.body]):
+                        continue  # not an anchor comment
+                    if owner is None or c.author != owner:
+                        extra.append({"code": "ANCHOR_FOREIGN_AUTHOR", "line": None})
+                    elif not c.created_at or c.updated_at != c.created_at:
+                        extra.append({"code": "ANCHOR_EDITED", "line": None})
+                    else:
+                        trusted.append(c.body)
+                anchors = anchors_from_comments(trusted)
+        except GitHubError:
+            extra.append({"code": "ANCHORS_UNREADABLE", "line": None})
+            anchors = None
+    summary = verify_log(os.path.join(paths.audit, "audit.jsonl"), anchors)
+    if extra:
+        summary["issues"] = (extra + summary["issues"])[:1000]
+        summary["anchors_verified"] = False
+    write_summary(summary, path)
+    return {**summary, "file": path}
+
+
+def run_verify_command(args, gh_factory=None, paths: Paths | None = None) -> int:
+    """`trialwatch verify`: read-only. Writes evidence/audit-summary.json. Exit 0 clean,
+    1 problems found (QA escalation, POL-VAL-001 §8.4), 3 lock held, 4 config, 5 I/O."""
+    paths = paths or Paths()
+    summary: dict[str, Any] = {"command": "verify", "anchors": not args.no_anchors}
+    gh = None
+    if not args.no_anchors:
+        prepared = _prepare(argparse_ns(apply=False, env_file=args.env_file), summary)
+        if isinstance(prepared, int):
+            _emit(summary)
+            return prepared
+        gh = (gh_factory or GitHubClient)(prepared.repo, prepared.github_token, False)
+    report = ExceptionReport(paths.reports, "verify-" + new_run_id())
+    try:
+        with RunLock(paths.state):
+            verified = _verify(paths, gh, report)
+    except LockHeld as exc:
+        summary.update(outcome="aborted", error=exc.code)
+        _emit(summary)
+        return EXIT_LOCKED
+    except GitHubConfigError as exc:
+        summary.update(outcome="aborted", error=exc.code, http_status=exc.status)
+        _emit(summary)
+        return EXIT_CONFIG
+    except OSError:
+        summary.update(outcome="aborted", error="VERIFY_IO_ERROR")
+        _emit(summary)
+        return EXIT_INTERNAL
+    summary.update(verified)
+    summary["outcome"] = "problems" if problems(verified) else "verified"
+    _emit(summary)
+    return EXIT_FAILURES if problems(verified) else EXIT_OK
+
+
+def argparse_ns(**kw):
+    import argparse
+
+    return argparse.Namespace(**kw)

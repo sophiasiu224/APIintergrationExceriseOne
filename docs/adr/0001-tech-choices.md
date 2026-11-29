@@ -53,7 +53,7 @@ and risk assessment set out what "safe" means. This ADR records how the system w
 | `sync.planner` | Pure function: (studies, index) → actions | URS-05, 06 · RSK-09 |
 | `sync.executor` | Applies actions, counts failures, trips the circuit breaker | URS-10 |
 | `ai.drafter` | Claude call with no tools, then schema, confidence and grounding checks | URS-16–20 · RSK-05, 06 |
-| `audittrail.writer` / `audittrail.verify` | Hash-chained JSONL log, verifier writes the schema v1 summary. Named `audittrail`, not `audit`, so it doesn't collide with the gitignored runtime `audit/` folder or the guards that block it | URS-12, 13 · RSK-04 |
+| `audittrail.writer` / `audittrail.verify` | Hash-chained JSONL log, verifier writes the schema v2 summary. Named `audittrail`, not `audit`, so it doesn't collide with the gitignored runtime `audit/` folder or the guards that block it | URS-12, 13 · RSK-04 |
 | `lock` | Exclusive lock file. A stale lock is reported, never broken automatically | URS-11 · RSK-10, 11 |
 
 Exit codes are defined in D10.
@@ -111,17 +111,31 @@ Exit codes are defined in D10.
   `ts`, `run_id`, `action`, `nct_id`, `issue_number`, `fingerprint`, `code_version`, `dry_run`,
   `outcome`, `request_id` (for writes), `prev_hash` and `entry_hash`. Entries are fsync'd.
 - AI-related entries add `ai_status`, `prompt_version`, `model` and `input_sha256` (URS-19).
-  This entry schema is new and will be defined with the writer. The **summary** schema v1 is
-  unchanged.
+  Run end entries carry `run_outcome` (success, partial, failed or aborted).
 - `entry_hash` is the SHA-256 of the entry's canonical JSON, including `prev_hash`.
 - **Chain anchor:** at the end of every **apply** run, the chain head, run ID and entry count are
   posted as a comment on a dedicated, locked issue, "TrialWatch audit anchor", in the sandbox
   repo. This needs no token scope beyond Issues r/w.
 - **Dry-runs are not anchored.** Anchoring is a write, and dry-run must make zero writes
   (URS-09). Dry-run entries are still hash-chained locally.
-- The verifier recomputes the chain, compares it with the anchors and writes
-  `evidence/audit-summary.json`. `check_audit_summary.py` must print PASS before the validation
-  pack uses it.
+- **Verifier** (`trialwatch verify`, `audittrail/verify.py`):
+  - **What it checks:** the hash chain, field allow-list, intent/outcome pairing, run
+    completion, anchor comments, duplicate creates and counts (apply runs only).
+  - **Output:** `evidence/audit-summary.json` (schema v2), with every problem as a fixed code
+    plus line number.
+  - **When it runs:** automatically at the end of every `sync --apply` (option B), and on
+    demand by the operator with `--env-file` (option A).
+  - **Offline:** `--no-anchors` gives `anchors_verified: null`, never a pass.
+  - **Hardening:**
+    - The old summary is deleted first, so a crash leaves no stale evidence.
+    - The log is streamed with size caps.
+    - Pairing is within each run.
+    - Anchors count only if posted by the anchor issue's author and never edited.
+    - Entries after the newest anchor are reported (`unanchored_entries`), and any apply
+      write among them is `UNANCHORED_WRITES`.
+  - **Exit codes:** 0 clean, 1 problems (a QA escalation, POL-VAL-001 §8.4).
+  - **Before use:** `check_audit_summary.py` must print PASS before the validation pack uses
+    the summary.
 
 ### D8. Dead-letter content: metadata only
 Each quarantined record writes one JSONL line to `dead-letter/`:
@@ -525,7 +539,7 @@ patches**. No duplicate comment.
 ### Step 9. Evidence (from the audit log to the validation pack)
 
 `audittrail.verify` recomputes the hash chain over all entries, compares each run's head with the
-anchor comments on #1, and writes `evidence/audit-summary.json` (schema v1, *mock* values):
+anchor comments on #1, and writes `evidence/audit-summary.json` (shown in the v1 shape for the worked example; the live contract is now v2 with anchor, pairing and issue fields; *mock* values):
 
 ```json
 {"schema_version":"1","generated_at":"2027-01-15T07:00:00Z","code_version":"3f9c2e1",

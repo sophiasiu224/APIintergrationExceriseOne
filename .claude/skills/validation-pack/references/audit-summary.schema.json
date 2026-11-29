@@ -1,17 +1,24 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "trialwatch/audit-summary/v1",
-  "title": "TrialWatch audit summary (verifier output) v1",
-  "description": "Fixed-schema output of the audit-log verifier. The validation-pack skill reads only this file, never raw audit logs. Any deviation from this schema is a QA escalation (POL-VAL-001 §8.4). [ASSUMPTION] Field set to be confirmed when the verifier is built.",
+  "$id": "trialwatch/audit-summary/v2",
+  "title": "TrialWatch audit summary (verifier output) v2",
+  "description": "Fixed-schema output of `trialwatch verify` (src/trialwatch/audittrail/verify.py). The validation-pack skill reads only this file, never raw audit logs. Any deviation from this schema is a QA escalation (POL-VAL-001 §8.4). v2 adds anchor results (including the unanchored tail and anchor author/edit checks), open attempts, derived run outcomes, an issue list and all code versions (2026-11-29). Counts cover apply runs only.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
     "generated_at",
     "code_version",
+    "code_versions",
     "chain_verified",
     "chain_head_sha256",
     "entries",
+    "anchors_verified",
+    "anchors_checked",
+    "unanchored_entries",
+    "open_attempts",
+    "derived_run_outcomes",
+    "issues",
     "runs",
     "actions",
     "duplicate_creates",
@@ -19,44 +26,194 @@
     "last_ts"
   ],
   "properties": {
-    "schema_version": { "const": "1" },
-    "generated_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$" },
-    "code_version": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
-    "chain_verified": { "type": "boolean" },
-    "chain_head_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "entries": { "type": "integer", "minimum": 0 },
+    "schema_version": {
+      "const": "2"
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+    },
+    "code_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{7,40}$"
+    },
+    "code_versions": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{7,40}$"
+      }
+    },
+    "chain_verified": {
+      "type": "boolean"
+    },
+    "chain_head_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "entries": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "anchors_verified": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "null = not checked (offline --no-anchors); never read as passed"
+    },
+    "anchors_checked": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unanchored_entries": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "entries after the newest matching anchor; null when anchors weren't checked"
+    },
+    "open_attempts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "derived_run_outcomes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "runs whose outcome was derived because their end entry predates run_outcome [ASSUMPTION]"
+    },
+    "issues": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "line"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "LINE_INVALID",
+              "CHAIN_BROKEN",
+              "EMPTY_LOG",
+              "OPEN_ATTEMPT",
+              "ORPHAN_OUTCOME",
+              "DUPLICATE_OUTCOME",
+              "RUN_UNFINISHED",
+              "ANCHOR_MISMATCH",
+              "ANCHOR_MISSING",
+              "ANCHOR_UNKNOWN_RUN",
+              "ANCHOR_ISSUE_MISSING",
+              "ANCHORS_UNREADABLE",
+              "LOG_TOO_LARGE",
+              "RUN_ID_REUSED",
+              "DUPLICATE_RUN_MARKER",
+              "UNANCHORED_WRITES",
+              "ANCHOR_FOREIGN_AUTHOR",
+              "ANCHOR_EDITED"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        }
+      }
+    },
     "runs": {
       "type": "array",
       "maxItems": 1000,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["run_id", "dry_run", "outcome"],
+        "required": [
+          "run_id",
+          "dry_run",
+          "outcome"
+        ],
         "properties": {
-          "run_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
-          "dry_run": { "type": "boolean" },
-          "outcome": { "enum": ["success", "partial", "failed", "aborted"] }
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "partial",
+              "failed",
+              "aborted"
+            ]
+          }
         }
       }
     },
     "actions": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["create", "comment", "unchanged", "quarantined", "error"],
+      "required": [
+        "create",
+        "comment",
+        "unchanged",
+        "quarantined",
+        "error"
+      ],
       "properties": {
-        "create": { "type": "integer", "minimum": 0 },
-        "comment": { "type": "integer", "minimum": 0 },
-        "unchanged": { "type": "integer", "minimum": 0 },
-        "quarantined": { "type": "integer", "minimum": 0 },
-        "error": { "type": "integer", "minimum": 0 }
+        "create": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "comment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unchanged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "quarantined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "duplicate_creates": {
       "type": "array",
       "maxItems": 1000,
-      "items": { "type": "string", "pattern": "^NCT\\d{8}$" }
+      "items": {
+        "type": "string",
+        "pattern": "^NCT[0-9]{8}$"
+      }
     },
-    "first_ts": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$" },
-    "last_ts": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$" }
+    "first_ts": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+    },
+    "last_ts": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+    }
   }
 }

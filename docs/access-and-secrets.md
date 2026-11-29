@@ -36,7 +36,14 @@ own entry here when it's introduced.
   - the hash chain in the local audit log is the primary record;
   - GitHub keeps edit history on comments;
   - the anchor issue is locked, which stops non-collaborators. Setup and sync report
-    ANCHOR_UNLOCKED if the lock is removed.
+    ANCHOR_UNLOCKED if the lock is removed;
+  - `trialwatch verify` only counts anchor comments posted by the anchor issue's author
+    and never edited, and reports any others (ANCHOR_FOREIGN_AUTHOR, ANCHOR_EDITED);
+  - entries after the newest anchor are reported (`unanchored_entries`, UNANCHORED_WRITES).
+
+  None of this stops someone holding this token on this host from rewriting the trail
+  *and* posting new, unedited anchors to match. That is the accepted residual risk
+  for the practice project.
 - [ASSUMPTION] These limits are accepted for the practice project. **Before any regulated use**,
   replace the token with a GitHub App installation, which has its own identity and short-lived
   tokens. Record the chain head somewhere TrialWatch can append to but not edit, for example a

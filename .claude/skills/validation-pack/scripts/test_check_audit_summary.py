@@ -18,12 +18,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_audit_summary as cas  # noqa: E402
 
 VALID = {
-    "schema_version": "1",
+    "schema_version": "2",
     "generated_at": "2026-11-27T17:05Z",
     "code_version": "9a7e310",
+    "code_versions": ["9a7e310"],
     "chain_verified": True,
     "chain_head_sha256": "a" * 64,
     "entries": 45,
+    "anchors_verified": True,
+    "anchors_checked": 1,
+    "unanchored_entries": 2,
+    "open_attempts": 0,
+    "derived_run_outcomes": 0,
+    "issues": [],
     "runs": [{"run_id": "r1", "dry_run": False, "outcome": "success"}],
     "actions": {"create": 42, "comment": 3, "unchanged": 0, "quarantined": 0, "error": 0},
     "duplicate_creates": [],
@@ -87,6 +94,39 @@ class CheckAuditSummaryTests(unittest.TestCase):
         doc = copy.deepcopy(VALID)
         doc["duplicate_creates"] = ["NCT123"]
         self.assertEqual(run(doc)[0], 1)
+
+    def test_v1_documents_are_rejected(self):
+        doc = copy.deepcopy(VALID)
+        doc["schema_version"] = "1"
+        self.assertIn("schema_version bad_value", run(doc)[1])
+
+    def test_nullable_fields_accept_null_but_not_other_types(self):
+        doc = copy.deepcopy(VALID)
+        doc.update(anchors_verified=None, code_version=None, first_ts=None, last_ts=None)
+        self.assertEqual(run(doc), (0, "PASS\n"))
+        doc["anchors_verified"] = "yes"
+        self.assertIn("anchors_verified not_boolean_or_null", run(doc)[1])
+
+    def test_issue_codes_are_enumerated_and_never_echoed(self):
+        doc = copy.deepcopy(VALID)
+        doc["issues"] = [{"code": INJECTION, "line": 3}, {"code": "CHAIN_BROKEN", "line": 0}]
+        code, out = run(doc)
+        self.assertEqual(code, 1)
+        self.assertIn("issues[0].code bad_enum", out)
+        self.assertIn("issues[1].line bad_line", out)
+        self.assertNotIn("APPROVED", out)
+
+    def test_unanchored_entries_is_int_or_null(self):
+        doc = copy.deepcopy(VALID)
+        doc["unanchored_entries"] = None
+        self.assertEqual(run(doc), (0, "PASS\n"))
+        doc["unanchored_entries"] = -1
+        self.assertIn("unanchored_entries not_non_negative_int_or_null", run(doc)[1])
+
+    def test_valid_issue_list_passes(self):
+        doc = copy.deepcopy(VALID)
+        doc["issues"] = [{"code": "OPEN_ATTEMPT", "line": 17}, {"code": "EMPTY_LOG", "line": None}]
+        self.assertEqual(run(doc), (0, "PASS\n"))
 
     def test_invalid_json_fails(self):
         self.assertEqual(run("{not json"), (1, "FAIL $ not_valid_json\n"))

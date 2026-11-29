@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Added
+- Audit trail verifier: `src/trialwatch/audittrail/verify.py` and the `trialwatch verify [--no-anchors] [--env-file PATH]` command, read-only. It checks:
+  - **line validity:** allow-listed fields and enums (`LINE_INVALID`);
+  - **hash chain:** links from genesis (`CHAIN_BROKEN`); nothing after a break is trusted;
+  - **pairing:** intent and outcome entries match (`OPEN_ATTEMPT`, `ORPHAN_OUTCOME`, `DUPLICATE_OUTCOME`);
+  - **runs:** each run has a start and an end (`RUN_UNFINISHED`);
+  - **anchors:** the comments on the anchor issue match the chain (`ANCHOR_MISMATCH`, `ANCHOR_MISSING`, `ANCHOR_UNKNOWN_RUN`, `ANCHOR_ISSUE_MISSING`, `ANCHORS_UNREADABLE`);
+  - **duplicate creates** per NCT.
+
+  Counts cover apply runs only. It writes `evidence/audit-summary.json` atomically. Exit codes: 0 clean, 1 problems (QA escalation), 3 lock held, 4 config error, 5 I/O error. `sync --apply` ends with a full verification and exits 1 if it finds problems (option B). Offline `--no-anchors` reports `anchors_verified: null`, never a pass. Ref: URS-04, URS-12, URS-13, RSK-04, ADR-0001 D7, POL-VAL-001 §8.2–8.5, api-client-standards AUD-01/05/06.
+- Tests: 19 new verifier tests (`tests/test_verify.py`). They cover a clean chain that passes the checker; edited, deleted, inserted and reordered lines; a non-allow-listed field that is never echoed; an empty log; open and orphan attempts; unfinished runs; derived outcomes; mismatched, unknown and missing anchors; offline mode; apply-only counts; duplicate creates; code versions; auto-verify after sync; the verify command; a tampered anchor on GitHub; and that verify never writes to GitHub. 4 new checker tests.
+
 - GitHub Issues sink and sync engine (Modules 3–4). Ref: URS-04 to URS-15, RSK-01 to RSK-04, RSK-09 to RSK-14, ADR-0001 D4/D5/D7/D10, api-client-standards REL-01 to REL-10, SEC-01 to SEC-07, AUD-01 to AUD-06.
   - `sink/github.py`:
     - Reads: GET only, with timeouts, bounded retry and backoff, rate-limit waits capped at 15 min, and fail-closed `Link` pagination. Pull requests are excluded.
@@ -75,6 +86,15 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for security review `docs/security-reviews/2026-11-29-feat-audit-verifier.md`:
+- F1: the summary reports `unanchored_entries` (entries after the newest matching anchor). Any apply write in that tail is flagged `UNANCHORED_WRITES` and sets `anchors_verified: false`, so a run that wrote but was never anchored can't pass as verified. A normal run leaves only its anchor outcome and end entry (2) unanchored. Ref: URS-13, RSK-04.
+- F2: anchor comments only count if they were posted by the anchor issue's author and never edited (`created_at == updated_at`). Others are dropped and reported (`ANCHOR_FOREIGN_AUTHOR`, `ANCHOR_EDITED`). The GitHub client now exposes the author and comment timestamps, which are compared but never printed. Residual risk: the same token could forge both the trail and the anchors (accepted; `docs/access-and-secrets.md` §2). Ref: URS-13, RSK-04.
+- F3: `verify` deletes any previous `evidence/audit-summary.json` before it starts, so a crash can't leave stale evidence that still passes the checker. An integer over Python's digit limit, or an oversized line, is `LINE_INVALID`, and an oversized log is `LOG_TOO_LARGE`, instead of a crash. Ref: POL-VAL-001 §8.4.
+- F4: the log is streamed line by line (64 KiB per line, 200 MB in total) instead of being read into memory at once.
+- F5: intents and outcomes are paired within the same run. Entries after a run's end, or a run ID reused in another mode, are `RUN_ID_REUSED`; a second start or end entry is `DUPLICATE_RUN_MARKER`. `RUN_UNFINISHED` now gives the run's first line.
+- F6: the injection test vector in `tests/test_verify.py` is marked and built from fragments.
+- Summary contract v2 (not yet released): `unanchored_entries` and the six new issue codes were added to the schema file, the checker and its tests together. 11 new verifier tests and 1 new checker test.
+
 Fixes for re-review `docs/security-reviews/2026-11-29-feat-github-sink-2.md`:
 - F1: the index skips the anchor by its `anchor-root` marker only, never by label, so a study issue with the anchor label can't be duplicated. Ref: URS-04, RSK-01.
 - F2: a failed pending-file save raises `PendingCorrupt("PENDING_STATE_UNWRITABLE")`. The executor records the uncertain write (audit `unknown` + `WRITE_UNCERTAIN`) and then stops the run, and a failed save during reconcile stops the run before any write. Ref: URS-07, URS-10.
@@ -136,6 +156,14 @@ Fixes for security review `docs/security-reviews/2026-11-29-chore-skeleton-and-c
 - F6: the injection test constant in `test_check_audit_summary.py` is marked as a deliberate test vector and built from fragments. Ref: POL-VAL-001 §8.4.
 
 ### Changed
+- **Audit-summary contract v1 → v2:**
+  - **New fields:** `code_versions`, `anchors_verified` (bool or null), `anchors_checked`, `open_attempts`, `derived_run_outcomes` and `issues[{code, line}]`, which uses an enumerated code list.
+  - **Nullable:** `code_version`, `first_ts` and `last_ts` may be null.
+  - **Validation:** v1 documents are rejected. Digit patterns are ASCII-only.
+  - **Files changed together, as CLAUDE.md requires:** the schema file, `check_audit_summary.py` and its tests.
+  - Ref: POL-VAL-001 §8.3–8.4.
+- Run end entries now carry `run_outcome` (success, partial, failed or aborted). Every early exit writes an aborted end entry, and `setup` writes an end entry even when a GitHub error stops it. Older entries without `run_outcome` are derived by the verifier and counted in `derived_run_outcomes` [ASSUMPTION]. Ref: URS-12.
+- CLAUDE.md and ADR-0001 D3/D7 describe the verifier and the v2 contract.
 - `.gitignore` and the pre-commit file guard now also cover `reports/` (exception reports) and `dead-letter/`. Ref: URS-15, POL-VAL-001 §8.5.
 - `quarantine.validate_items` takes an optional callback, so each quarantined record also gets an audit entry. Ref: URS-12.
 - ADR-0001 D3 and §2b: the audit-trail package is renamed `audittrail`, because any folder named `audit/` is gitignored and blocked by the guards. `CLAUDE.md` adds the current state, set-up commands and the automatic checks. Ref: URS-12, POL-VAL-001 §8.5.
