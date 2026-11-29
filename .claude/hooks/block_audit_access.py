@@ -34,9 +34,16 @@ def main():
         event = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
         return 0  # not our concern; other controls still apply
-    tool_input = event.get("tool_input") or {}
+    tool_input = event.get("tool_input") if isinstance(event, dict) else None
+    if not isinstance(tool_input, dict):
+        # Valid JSON that isn't an object: fail closed (re-review 2026-11-29, F3).
+        print("Blocked: unreadable tool call. Failing closed.", file=sys.stderr)
+        return 2
     project_dir = event.get("cwd") or ""
-    fields = [tool_input.get(k) for k in ("command", "path", "file_path", "pattern", "glob")]
+    fields = [
+        tool_input.get(k)
+        for k in ("command", "path", "file_path", "notebook_path", "pattern", "glob")
+    ]
     if any(isinstance(f, str) and references_audit(f, project_dir) for f in fields):
         print(
             "Blocked: raw audit/ access is not allowed (POL-VAL-001 s8.5). "

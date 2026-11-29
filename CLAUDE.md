@@ -27,7 +27,7 @@ and a CLI that parses `--apply`/`--ai` and does nothing else. The audit-trail pa
 blocked by the guards.
 
 ## Commands
-Set-up: `python -m pip install -r requirements-dev.txt` then `pip install --no-deps -e .`, and
+Set-up: `python -m pip install --require-hashes -r requirements-dev.txt` then `pip install --no-deps -e .`, and
 `pre-commit install --hook-type pre-commit --hook-type pre-push`.
 Tests are stdlib `unittest`, always run with `python -I`:
 ```
@@ -40,8 +40,9 @@ python -I .claude/skills/validation-pack/scripts/check_audit_summary.py evidence
 ```
 Lint: `ruff check .` and `ruff format --check .`. A PostToolUse hook already runs
 `ruff check --fix .` after every Edit/Write. Library check: `python -I scripts/run_pip_audit.py`.
-CI tools are hash-pinned in `requirements-ci.txt`. After changing `requirements-ci.in`, recompile
-with `uv pip compile --universal --python-version 3.13 --generate-hashes requirements-ci.in -o requirements-ci.txt`.
+Developer and CI tools are hash-pinned in `requirements-dev.txt` and `requirements-ci.txt`. Edit
+the `.in` file, then recompile, for example
+`uv pip compile --universal --python-version 3.13 --generate-hashes requirements-dev.in -o requirements-dev.txt`.
 
 Automatic checks: `.github/workflows/ci.yml` runs on every push and every PR to `main`. Its jobs
 are lint, test, deps (pip-audit), secrets (gitleaks over full history, checksum-pinned) and

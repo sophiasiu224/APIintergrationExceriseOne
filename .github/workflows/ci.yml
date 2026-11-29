@@ -73,11 +73,8 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install CI tools (hash-pinned)
         run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
-      # Two calls: pip-audit can't mix hashed and unhashed files in one resolve.
-      - name: Audit runtime and developer requirements
-        run: pip-audit --strict -r requirements.txt -r requirements-dev.txt
-      - name: Audit the hash-pinned CI tools
-        run: pip-audit --strict -r requirements-ci.txt
+      - name: Audit runtime, developer and CI requirements (all hash-pinned)
+        run: python -I scripts/run_pip_audit.py
 
   secrets:
     name: Leaked secrets (gitleaks, full history)

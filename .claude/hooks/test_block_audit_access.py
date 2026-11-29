@@ -70,6 +70,17 @@ class BlockAuditAccessTests(unittest.TestCase):
         ):
             self.assertEqual(run({"command": cmd}), 0, cmd)
 
+    def test_blocks_notebook_path(self):
+        """Re-review F3: NotebookEdit's notebook_path is checked too."""
+        self.assertEqual(run({"notebook_path": "C:/proj/audit/x.ipynb"}), 2)
+        self.assertEqual(run({"notebook_path": "C:/proj/notebooks/x.ipynb"}), 0)
+
+    def test_non_object_event_fails_closed(self):
+        """Re-review F3: valid JSON that isn't an object is refused."""
+        for raw in ("[]", "42", '{"tool_input": "cat audit/x"}'):
+            with mock.patch("sys.stdin", io.StringIO(raw)), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(hook.main(), 2, raw)
+
     def test_bad_stdin_does_not_block(self):
         with mock.patch("sys.stdin", io.StringIO("not json")):
             self.assertEqual(hook.main(), 0)

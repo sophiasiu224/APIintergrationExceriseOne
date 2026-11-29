@@ -33,6 +33,14 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for re-review `docs/security-reviews/2026-11-29-chore-skeleton-and-ci-2.md`:
+- F2: `pr_gate.py` no longer orders reports by file name. Any non-ready verdict among the reports that match the current code blocks, so `-2`/`-10` suffixes can't let an older verdict win. 4 new tests. Ref: URS-22, POL-VAL-001 §11.
+- F3: `block_audit_access.py` and `block_env_access.py` now also check `notebook_path`. Those two hooks and `pr_gate.py` fail closed when the event is valid JSON but not an object. New tests. Ref: URS-15, RSK-03, RSK-04, POL-VAL-001 §8.5.
+- F5: `requirements-dev.txt` is now hash-pinned (compiled from `requirements-dev.in`) and installed with `--require-hashes`. All three requirement files are audited in one pip-audit call. Ref: URS-22, RSK-03.
+- F6: the injection test vector in `test_pr_gate.py` is marked and built from fragments. Ref: POL-VAL-001 §8.4.
+- F7: `pr_gate.py` resolves `git` to an absolute path and refuses one found in the working directory. `scripts/run_pip_audit.py` runs `python -m pip_audit` instead of looking it up on PATH. Ref: URS-22.
+- Deferred until test-case work starts: F1 (test-writer can run code through a test file it writes) and F4 (black-box read-rule bypasses). Tracked as open; the test-writer agent isn't in use yet.
+
 Fixes for security review `docs/security-reviews/2026-11-29-chore-skeleton-and-ci.md`:
 - F1: `.claude/settings.json` denies Edit and Write (not only Read) on `audit/**` and `.env*`. Both guard hooks now also run on Edit, MultiEdit, Write and NotebookEdit, with new tests for file paths. Ref: URS-12, URS-15, RSK-03, RSK-04, POL-VAL-001 §8.5.
 - F2: `.claude/hooks/guard_test_writer.py` + 11 tests, registered in the test-writer agent's frontmatter. It enforces the agent's rules: shell commands only `python -I -m unittest ...` and `git rev-parse HEAD`, writes only under `tests/` and `docs/validation/coverage/`, no reads under `src/`, and any other tool or unreadable input is refused. Ref: POL-VAL-001 §6 row 2, §7, URS-22.

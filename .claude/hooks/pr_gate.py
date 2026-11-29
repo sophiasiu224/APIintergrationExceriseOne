@@ -7,8 +7,11 @@ Registered in .claude/settings.json (matcher "Bash|PowerShell") via $CLAUDE_PROJ
 A review counts when a report in docs/security-reviews/*.md has front matter with
 schema secrev-report/1, branch == current branch, and a `head` commit whose code
 (everything outside docs/security-reviews/) is identical to the current HEAD.
-The newest such report by filename decides: `ready-for-human-review` passes,
-anything else blocks.
+Among the reports that match the current code, any verdict other than
+`ready-for-human-review` blocks; otherwise the gate passes. File names are never used for
+ordering, so `-2` / `-10` suffixes can't let an older verdict win (re-review 2026-11-29, F2).
+`git` is resolved to an absolute path and refused if it sits in the working directory (F7).
+A tool event that isn't a JSON object fails closed (F3).
 
 Limits (defence in depth, NOT a security boundary):
 - It only stops the agent. A human can still open the PR themselves; that is the override.
@@ -24,6 +27,7 @@ Ref: URS-22; POL-VAL-001 §11.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -49,10 +53,20 @@ def is_pr_create(command):
     return bool(command) and bool(PR_CREATE.search(command))
 
 
+def _git_exe():
+    """Absolute path to git, never one found in the current directory."""
+    exe = shutil.which("git")
+    if not exe or not os.path.isabs(exe):
+        raise RuntimeError("git")
+    if os.path.dirname(os.path.realpath(exe)) == os.path.realpath(os.getcwd()):
+        raise RuntimeError("git")
+    return exe
+
+
 def _git(repo, *args):
     # Fixed git argv, no shell; values come from git itself or validated SHAs.
     r = subprocess.run(  # noqa: S603
-        ["git", "-C", repo, *args],  # noqa: S607
+        [_git_exe(), "-C", repo, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -88,8 +102,9 @@ def decide(repo):
         return "SECREV-GATE-ERROR"
     root, branch = top.stdout.strip(), branch.stdout.strip()
     rdir = os.path.join(root, REPORT_DIR)
-    names = sorted(os.listdir(rdir), reverse=True) if os.path.isdir(rdir) else []
+    names = os.listdir(rdir) if os.path.isdir(rdir) else []
     found_for_branch = False
+    fresh_verdicts = []
     for name in names:
         if not name.endswith(".md"):
             continue
@@ -102,7 +117,10 @@ def decide(repo):
             continue
         same = _git(root, "diff", "--quiet", head, "HEAD", "--", ".", f":(exclude){REPORT_DIR}")
         if same.returncode == 0:
-            return None if fm.get("verdict") == ALLOW_VERDICT else "SECREV-GATE-BLOCKED"
+            fresh_verdicts.append(fm.get("verdict"))
+    if fresh_verdicts:
+        ok = all(v == ALLOW_VERDICT for v in fresh_verdicts)
+        return None if ok else "SECREV-GATE-BLOCKED"
     return "SECREV-GATE-STALE" if found_for_branch else "SECREV-GATE-NO-REPORT"
 
 
@@ -111,7 +129,11 @@ def main():
         event = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
         return 0
-    command = (event.get("tool_input") or {}).get("command")
+    tool_input = event.get("tool_input") if isinstance(event, dict) else None
+    if not isinstance(tool_input, dict):
+        print("Blocked [SECREV-GATE-ERROR]: " + MESSAGES["SECREV-GATE-ERROR"], file=sys.stderr)
+        return 2
+    command = tool_input.get("command")
     if not isinstance(command, str) or not is_pr_create(command):
         return 0
     try:

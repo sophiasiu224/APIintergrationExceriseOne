@@ -1,29 +1,23 @@
-"""Run pip-audit the way CI does: unhashed files together, the hashed CI lock separately.
+"""Run pip-audit on every requirements file, the same check CI runs.
 
-pip-audit can't mix hashed and unhashed requirement files in one resolve.
+All three files are hash-pinned (or empty), so one resolve covers them.
+pip-audit runs as `<this python> -m pip_audit`, so it's never looked up on PATH or in the
+current directory (re-review 2026-11-29, F7).
 Usage: python -I scripts/run_pip_audit.py
-Ref: URS-22; RSK-03; secrev 2026-11-29 F3.
+Ref: URS-22; RSK-03; secrev F3, F5.
 """
 
-import shutil
 import subprocess
 import sys
 
-CALLS = [
-    ["--strict", "-r", "requirements.txt", "-r", "requirements-dev.txt"],
-    ["--strict", "-r", "requirements-ci.txt"],
-]
+FILES = ["requirements.txt", "requirements-dev.txt", "requirements-ci.txt"]
 
 
 def main() -> int:
-    exe = shutil.which("pip-audit")
-    if not exe:
-        print("pip-audit not found: install requirements-dev.txt", file=sys.stderr)
-        return 1
-    rc = 0
-    for args in CALLS:
-        rc |= subprocess.run([exe, *args], check=False).returncode  # noqa: S603 - fixed argv
-    return 1 if rc else 0
+    argv = [sys.executable, "-m", "pip_audit", "--strict"]
+    for name in FILES:
+        argv += ["-r", name]
+    return subprocess.run(argv, check=False).returncode  # noqa: S603 - fixed argv, no shell
 
 
 if __name__ == "__main__":
