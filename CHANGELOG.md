@@ -5,6 +5,22 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Added
+- `src/trialwatch/source/ctgov.py`: the ClinicalTrials.gov API v2 client, GET only.
+  - Timeouts: (5 s connect, 30 s read) on every call.
+  - Retries: up to 3 attempts on connection errors, timeouts and HTTP 429/502/503/504. Waits are exponential backoff (2 s base, 50–100% jitter, 60 s cap) or the server's `Retry-After` (capped at 60 s). Other 4xx, 500 and TLS errors are never retried.
+  - Pagination: follows `nextPageToken` with a 1 s pause between pages. It fails closed on a missing `studies`/`totalCount`, a malformed or repeated token, or a 100-page cap.
+  - Completeness: checks the count against `totalCount`, and compares `dataTimestamp` before and after to catch a data refresh mid-run.
+  - Safety: https only, host allowlist, no redirects. Decodes UTF-8 explicitly. Requests the 11 used fields only.
+  - Ref: URS-01, URS-03, RSK-07, RSK-08, RSK-12, ADR-0001 D3 and D10, api-client-standards REL-01/02/05/06/07/10 and SEC-03/05/06/08.
+- `src/trialwatch/models.py`: typed pydantic `Study` model.
+  - Required fields: NCT ID, title, overall status and last-update date. If any is missing or invalid, the record fails with a fixed reason code, never a default.
+  - Validation: status is checked against the 14-value enum, and the date must be a `YYYY-MM-DD` string (numbers are rejected).
+  - Free text: AI-input text is excluded from `repr`.
+  - Ref: URS-02, RSK-07, RSK-09, REL-06.
+- `src/trialwatch/quarantine.py`: an append-only dead-letter writer holding metadata only (NCT ID or null, reason code, field path, error type, record hash, position). `validate_items` keeps one bad record from stopping the run and drops a second copy of the same NCT ID as `SOURCE_DUPLICATE`. Ref: URS-02, URS-10, ADR-0001 D8, REL-08.
+- `trialwatch fetch`: read-only command. It fetches, validates and quarantines, then prints a JSON summary (counts, IDs, enums, short fingerprints; no study text). Exit codes are 0/1/2/4/5 as in ADR-0001 D10. Verified live on 2026-11-29: 644/644 studies over 4 pages, 0 quarantined, exit 0. Ref: URS-01, URS-02, URS-10.
+- Runtime dependencies `requests==2.34.2` and `pydantic==2.14.4`, hash-pinned in `requirements.txt` (from `requirements.in`). Ref: ADR-0001 D2, SEC-08.
+- Tests: 46 new mocked-HTTP tests (`tests/test_ctgov_client.py`, `tests/test_models_quarantine.py`, `tests/test_cli_fetch.py`, helper `tests/fakes.py`), with no live calls. They cover timeouts, 429→success, Retry-After cap, no retry on 4xx/500/TLS, jitter bounds, UTF-8, fail-closed shapes, repeated token, page cap, count mismatch, mid-run refresh, quarantine content, duplicates and log redaction. Ref: TST-01, TST-03.
 - Empty project skeleton following ADR-0001 D3: `pyproject.toml` (Python 3.13, `trialwatch` command, no runtime dependencies yet), `src/trialwatch/` module stubs with URS/RSK docstrings and no logic, `prompts/README.md`, and a CLI that parses `--apply`/`--ai`, defaults to dry-run and touches nothing. `tests/test_skeleton.py` (5 tests) checks that every planned module imports, that dry-run is the default, that AI is off by default and that no network call is made. Ref: URS-09, URS-20, URS-22, RSK-02.
 - `.github/workflows/ci.yml`: automatic checks on every push and PR, with read-only permissions and actions pinned to commit SHAs. Jobs: ruff lint and format; all unittest suites; pip-audit on both requirements files; gitleaks over the full git history (checksum-verified binary); and a container build that is skipped until a Dockerfile exists. Ref: URS-15, URS-21, URS-22, RSK-03, RSK-14, POL-VAL-001 §11.
 - `.github/dependabot.yml`: weekly update PRs for pip and GitHub Actions. Ref: URS-22, RSK-03.
