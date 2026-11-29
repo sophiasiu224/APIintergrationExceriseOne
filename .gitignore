@@ -1,0 +1,46 @@
+# TrialWatch .gitignore
+# Keeps secrets, runtime data and logs out of git. Ref: URS-15, RSK-03, RSK-04, POL-VAL-001 §8.5.
+# The pre-commit hook "forbid-runtime-and-secret-files" also refuses these paths if force-added.
+
+# --- Secrets -------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+*token*.txt
+
+# --- Runtime data (never committed, never read by the agent) ------------
+state/
+audit/
+dead-letter/
+
+# --- Logs ----------------------------------------------------------------
+*.log
+logs/
+
+# --- Python --------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# --- Editors / OS --------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Claude Code local-only settings ------------------------------------
+.claude/settings.local.json
