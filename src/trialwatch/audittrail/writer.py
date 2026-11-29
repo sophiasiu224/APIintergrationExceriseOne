@@ -51,14 +51,14 @@ FIELD_PATTERNS: dict[str, str] = {
     "attempt_id": r"[0-9a-f]{32}",
     "op": r"[a-z-]{1,20}",
     "target": r"[a-z0-9:/{}._-]{1,80}",
-    "nct_id": r"NCT\d{8}",
-    "issue_number": r"\d{1,9}",
+    "nct_id": r"NCT[0-9]{8}",
+    "issue_number": r"[0-9]{1,9}",
     "fingerprint": r"[0-9a-f]{64}",
     "request_id": r"[0-9a-f]{32}",
     "payload_sha256": r"[0-9a-f]{64}",
-    "http_status": r"\d{3}",
+    "http_status": r"[0-9]{3}",
     "reason": r"[A-Za-z0-9_]{1,64}",
-    "count": r"\d{1,9}",
+    "count": r"[0-9]{1,9}",
 }
 _PATTERNS = {k: re.compile(v) for k, v in FIELD_PATTERNS.items()}
 GENESIS = "0" * 64

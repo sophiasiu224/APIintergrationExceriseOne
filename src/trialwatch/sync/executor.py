@@ -93,6 +93,7 @@ class Executor:
         write_pause: float = WRITE_PAUSE,
         budget: int = WRITE_BUDGET,
         run_started: datetime | None = None,
+        pending=None,
     ):
         self.gh, self.audit, self.report = gh, audit, report
         self.run_id, self.code_version, self.actor = run_id, code_version, actor
@@ -100,6 +101,7 @@ class Executor:
         self.write_pause, self.budget = write_pause, budget
         self.run_started = run_started or datetime.now(UTC)
         self.stats = ExecStats()
+        self.pending = pending  # PendingCreates, apply runs only (F2)
         self.breaker = BREAKER_MAX
 
     # ---- entry point -----------------------------------------------------------------------
@@ -234,6 +236,9 @@ class Executor:
                 self.stats.reconciled += 1
                 self.stats.created_issues.append(number)
             else:
+                # Save first: _unknown may trip the circuit breaker and end the run (F2).
+                if self.pending is not None:
+                    self.pending.add(s.nct_id, req)  # block next run until settled
                 self._unknown("create", common, s.nct_id, None)
 
     def _find_created(self, req: str) -> int | None:
@@ -265,8 +270,12 @@ class Executor:
             )
             self._fail()
             return
+        prev_fp = tracked.marker["fp"]
         already = any(
-            (m := render.parse_marker(c.body)) and m["kind"] == "change" and m["fp"] == new_fp
+            (m := render.parse_marker(c.body))
+            and m["kind"] == "change"
+            and m["fp"] == new_fp
+            and m["prev_fp"] == prev_fp  # same transition, not an older one (F9)
             for c in comments
         )
         self._budget_check(1 if already else 2)

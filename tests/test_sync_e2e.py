@@ -72,7 +72,8 @@ class SyncCase(unittest.TestCase):
     def seed_setup(self):
         for name in render.LABEL_CATALOGUE:
             self.gh.labels[name] = {"name": name}
-        self.gh.add_issue(render.ANCHOR_TITLE, render.anchor_root_body(), [render.LABEL_ANCHOR])
+        n = self.gh.add_issue(render.ANCHOR_TITLE, render.anchor_root_body(), [render.LABEL_ANCHOR])
+        self.gh.issues[n]["locked"] = True
 
     def factory(self, repo, token, apply):
         return GitHubClient(
@@ -221,16 +222,20 @@ class TestAmbiguousAndFailures(SyncCase):
         )
 
     def test_timed_out_create_that_did_not_happen_is_not_resent(self):
-        """URS-07: no blind retry; the next run's index decides."""
+        """URS-07: no blind retry. The NCT stays blocked until the settle time has passed
+        (pending creates, review F2); only then may a later run create it."""
         self.seed_setup()
         self.gh.fail("POST", r"/issues", requests.ReadTimeout())
         code, summary = self.sync([study("NCT00000001")], apply=True)
         self.assertEqual(self.tracked(), [])
         self.assertEqual(summary["exceptions"].get("WRITE_UNCERTAIN"), 1)
         self.assertNotEqual(code, commands.EXIT_OK)
+        self.assertEqual(
+            [c for c in self.gh.calls if c == ("POST", "/issues")], [("POST", "/issues")]
+        )
         _, again = self.sync([study("NCT00000001")], apply=True)
-        self.assertEqual(len(self.tracked()), 1)
-        self.assertEqual(again["result"]["created"], 1)
+        self.assertEqual(self.tracked(), [])
+        self.assertEqual(again["exceptions"].get("PENDING_CREATE"), 1)
 
     def test_rate_limited_write_is_deferred_not_resent(self):
         """URS-08 | RSK-12: 429 → deferred; never resent in the same run."""
@@ -369,16 +374,32 @@ class TestSecrets(SyncCase):
             self.assertNotIn(TOKEN, blob)
         self.assertNotIn(TOKEN, repr(config.load_settings()))
 
-    def test_env_file_sets_missing_names_only_and_never_echoes(self):
+    def test_env_file_sets_allow_listed_missing_names_only(self):
+        """F3: only GITHUB_TOKEN, SANDBOX_REPO, TRIALWATCH_ACTOR, ANTHROPIC_API_KEY; never
+        overrides what's set; ignored names aren't echoed."""
         path = os.path.join(self.tmp, "settings.env")
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write('# comment\nNEW_NAME_XYZ="value-xyz"\nSANDBOX_REPO=other/repo\nnot a line\n')
-        with mock.patch.dict(os.environ, {}, clear=False):
-            names = config.load_env_file(path)
-            self.assertEqual(names, ["NEW_NAME_XYZ"])
-            self.assertEqual(os.environ["NEW_NAME_XYZ"], "value-xyz")
+            fh.write(
+                "# comment\n"
+                'TRIALWATCH_ACTOR="svc-test"\n'
+                "SANDBOX_REPO=other/repo\n"
+                "TRIALWATCH_CODE_VERSION=deadbeef1234\n"
+                "GIT_DIR=/tmp/evil\n"
+                "RANDOM_NAME=x\n"
+                "not a line\n"
+            )
+        saved = {k: os.environ.pop(k) for k in ("TRIALWATCH_ACTOR", "GIT_DIR") if k in os.environ}
+        self.addCleanup(os.environ.update, saved)
+        with mock.patch.dict(os.environ, {"TRIALWATCH_CODE_VERSION": "abc1234def56"}):
+            names, ignored = config.load_env_file(path)
+            self.assertEqual(names, ["TRIALWATCH_ACTOR"])
+            self.assertEqual(ignored, 3)
+            self.assertEqual(os.environ["TRIALWATCH_ACTOR"], "svc-test")
             self.assertEqual(os.environ["SANDBOX_REPO"], "owner/sandbox")
-            os.environ.pop("NEW_NAME_XYZ")
+            self.assertEqual(os.environ["TRIALWATCH_CODE_VERSION"], "abc1234def56")
+            self.assertNotIn("GIT_DIR", os.environ)
+            self.assertNotIn("RANDOM_NAME", os.environ)
+            os.environ.pop("TRIALWATCH_ACTOR")
 
     def test_missing_config_names_variables_not_values(self):
         with mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}, clear=False):
@@ -412,6 +433,147 @@ class TestSetup(SyncCase):
         before = len(self.gh.writes())
         _, again = self.run_setup(True)
         self.assertEqual(len(self.gh.writes()), before)  # idempotent
+
+
+class TestReviewFixes(SyncCase):
+    """Security review 2026-11-29 feat/github-sink F1, F2, F6, F7, F8, F9."""
+
+    def pending_file(self):
+        return os.path.join(self.paths.state, "pending-creates.json")
+
+    def test_removed_label_does_not_cause_a_duplicate(self):
+        """F1: the index reads every issue, not only labelled ones."""
+        self.seed_setup()
+        self.sync([study("NCT00000001")], apply=True)
+        (issue,) = self.tracked()
+        issue["labels"] = [x for x in issue["labels"] if x["name"] != "trialwatch"]
+        code, summary = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(summary["result"]["created"], 0)
+        self.assertEqual(summary["result"]["unchanged"], 1)
+        self.assertEqual(summary["exceptions"], {"LABEL_REMOVED": 1})
+        # the next change re-adds the label
+        self.sync([study("NCT00000001", last_update="2027-01-15")], apply=True)
+        self.assertIn("trialwatch", [x["name"] for x in self.gh.issues[issue["number"]]["labels"]])
+
+    def test_unconfirmed_create_blocks_the_nct_until_it_settles(self):
+        """F2: an uncertain create is remembered, so the next run can't duplicate it."""
+        self.seed_setup()
+        self.gh.fail("POST", r"/issues", requests.ReadTimeout())
+        self.sync([study("NCT00000001")], apply=True)
+        with open(self.pending_file(), encoding="ascii") as fh:
+            self.assertIn("NCT00000001", json.load(fh))
+        _, second = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(second["result"]["created"], 0)
+        self.assertEqual(second["exceptions"].get("PENDING_CREATE"), 1)
+        # after the settle time with still no issue, the create is allowed again
+        with open(self.pending_file(), encoding="ascii") as fh:
+            data = json.load(fh)
+        data["NCT00000001"]["ts"] -= 16 * 60
+        with open(self.pending_file(), "w", encoding="ascii") as fh:
+            json.dump(data, fh)
+        _, third = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(third["result"]["created"], 1)
+        self.assertEqual(third["exceptions"].get("PENDING_EXPIRED"), 1)
+        with open(self.pending_file(), encoding="ascii") as fh:
+            self.assertEqual(json.load(fh), {})
+
+    def test_late_appearing_create_is_adopted_not_duplicated(self):
+        """F2: the create happened but the read-back failed; next run finds it by req."""
+        self.seed_setup()
+        self.gh.fail("POST", r"/issues", requests.ReadTimeout(), apply_first=True)
+        from trialwatch.sync.executor import Executor
+
+        # The issue exists, but the immediate read-back doesn't see it yet (list lag).
+        with mock.patch.object(Executor, "_find_created", return_value=None):
+            _, first = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(first["exceptions"].get("WRITE_UNCERTAIN"), 1)
+        _, second = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(len(self.tracked()), 1)
+        self.assertEqual(second["result"]["unchanged"], 1)
+        with open(self.pending_file(), encoding="ascii") as fh:
+            self.assertEqual(json.load(fh), {})
+
+    def test_dry_run_never_changes_the_pending_file(self):
+        """AUD-04: dry-run blocks and reports, but leaves state alone."""
+        self.seed_setup()
+        os.makedirs(self.paths.state, exist_ok=True)
+        old = {"NCT00000001": {"req": "e" * 32, "ts": 1}}
+        with open(self.pending_file(), "w", encoding="ascii") as fh:
+            json.dump(old, fh)
+        _, summary = self.sync([study("NCT00000001")])
+        self.assertEqual(summary["exceptions"].get("PENDING_EXPIRED"), 1)
+        with open(self.pending_file(), encoding="ascii") as fh:
+            self.assertEqual(json.load(fh), old)
+
+    def test_corrupt_pending_file_stops_the_run(self):
+        self.seed_setup()
+        os.makedirs(self.paths.state, exist_ok=True)
+        with open(self.pending_file(), "w", encoding="ascii") as fh:
+            fh.write("not json")
+        code, summary = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(summary["error"], "PENDING_STATE_CORRUPT")
+        self.assertEqual(code, commands.EXIT_CONFIG)
+        self.assertEqual(self.tracked(), [])
+
+    def test_unlocked_anchor_is_reported_and_relocked_by_setup(self):
+        """F6."""
+        self.seed_setup()
+        self.gh.issues[1]["locked"] = False
+        _, summary = self.sync([study("NCT00000001")])
+        self.assertEqual(summary["exceptions"].get("ANCHOR_UNLOCKED"), 1)
+        args = argparse.Namespace(apply=True, env_file=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            commands.run_setup_command(
+                args, gh_factory=self.factory, paths=self.paths, sleep=lambda s: None
+            )
+        self.assertTrue(self.gh.issues[1]["locked"])
+
+    def test_tls_error_on_write_is_ambiguous_and_reconciled(self):
+        """F7: a TLS error may come after the request was sent."""
+        self.seed_setup()
+        self.gh.fail("POST", r"/issues", requests.exceptions.SSLError(), apply_first=True)
+        _, summary = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(summary["result"]["reconciled"], 1)
+        self.assertEqual(summary["result"]["deferred"], 0)
+        self.assertEqual(len(self.tracked()), 1)
+
+    def test_non_ascii_digits_are_not_an_nct_id(self):
+        """F8: Arabic-Indic digits look like an NCT ID to \\d but not to [0-9]."""
+        from trialwatch.models import RecordInvalid, parse_study
+
+        with self.assertRaises(RecordInvalid):
+            parse_study(study(nct="NCT٠٠٠٠٠٠٠١"))
+        self.assertIsNone(
+            render.parse_marker(
+                "<!-- trialwatch:v1 kind=change nct=NCT١١١١١١١١ "
+                f"prev_fp=sha256:{'a' * 64} fp=sha256:{'b' * 64} req={'c' * 32} -->"
+            )
+        )
+
+    def test_existing_comment_must_match_the_same_transition(self):
+        """F9: a comment with the new fingerprint but a different previous one doesn't count."""
+        self.seed_setup()
+        self.sync([study("NCT00000001")], apply=True)
+        n = self.tracked()[0]["number"]
+        changed = study("NCT00000001", last_update="2027-01-15")
+        from trialwatch.models import parse_study
+
+        new_fp = parse_study(changed).fingerprint
+        self.gh.comments[n].append(
+            {
+                "id": 1,
+                "body": render.marker(
+                    "change",
+                    nct="NCT00000001",
+                    prev_fp="sha256:" + "f" * 64,
+                    fp="sha256:" + new_fp,
+                    req="d" * 32,
+                ),
+            }
+        )
+        _, summary = self.sync([changed], apply=True)
+        self.assertEqual(summary["result"]["commented"], 1)
+        self.assertEqual(summary["result"]["patched"], 1)
 
 
 class TestGitHubReads(unittest.TestCase):

@@ -75,6 +75,18 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for security review `docs/security-reviews/2026-11-29-feat-github-sink.md`:
+- F1: the index lists every issue (no label filter), so a tracked issue whose `trialwatch` label was removed is still found (`LABEL_REMOVED` reported; label re-added on the next change) instead of being duplicated. Ref: URS-04, RSK-01.
+- F2: `sync/pending.py` keeps uncertain creates in `state/pending-creates.json` and blocks that NCT until it appears in the index or 15 min pass (`PENDING_CREATE` / `PENDING_EXPIRED`). Dry-run never changes the file, and a corrupt file stops the run. Also fixed: the pending entry is saved before the circuit breaker can stop the run. Idempotency no longer depends on immediate read-after-write consistency. Ref: URS-04, URS-07, RSK-01, POL-VAL-001 §9.3.
+- F3: `--env-file` only sets `GITHUB_TOKEN`, `SANDBOX_REPO`, `TRIALWATCH_ACTOR` and `ANTHROPIC_API_KEY`. Other names (including `TRIALWATCH_CODE_VERSION` and `GIT_*`) are ignored and only counted. git runs with `GIT_*` removed. Ref: URS-15, RSK-14.
+- F4: new `docs/access-and-secrets.md`: owner, scope, expiry, rotation, leak response, the person-identity limitation and the anchor-edit risk. Ref: URS-14, RSK-03.
+- F5: the personal GitHub username is removed from `docs/issue-format.md`.
+- F6: `find_anchor` reports `ANCHOR_UNLOCKED`, and `setup --apply` re-locks an existing unlocked anchor. Ref: URS-13.
+- F7: a TLS error on a write is `ambiguous` (reconciled), not `deferred`. Ref: REL-03.
+- F8: NCT, date, number and version patterns use `[0-9]`, not `\d`, so non-ASCII digits can't pass. Ref: URS-02.
+- F9: an existing change comment counts only if both `fp` and `prev_fp` match the current transition. Ref: URS-06.
+- 9 new tests, and 1 updated (an uncertain create now blocks the NCT on the next run). Ref: TST-01.
+
 Fixes for third review `docs/security-reviews/2026-11-29-feat-source-client-3.md`:
 - F1: `record_sha256` uses `ensure_ascii=True`, so a lone-surrogate value in an invalid record is escaped instead of raising `UnicodeEncodeError` and stopping the fetch with exit 5. New test. Ref: URS-02, URS-10, REL-08.
 - F2: `_decode` treats `RecursionError` from deeply nested JSON as `SOURCE_NOT_JSON` (exit 2), not a crash (exit 5). New test. Ref: URS-03, REL-06.

@@ -56,13 +56,20 @@ The comment then has one line for each changed field, such as `**Status changed:
 
 ## 6. Index (reading issues back)
 
-- **What is read:** `GET /issues?labels=trialwatch&state=all`, all pages via `Link`, with pull requests excluded. Closed issues are kept, and they get comments but are never reopened.
+- **What is read:** `GET /issues?state=all`, **every issue, with no label filter**, all pages via `Link`, with pull requests excluded. A tracked issue is still found if someone removes its `trialwatch` label (security review F1). Closed issues are kept, and they get comments but are never reopened. The anchor issue is skipped.
+- **Valid marker without the `trialwatch` label:** still indexed, and `LABEL_REMOVED` is reported. The next change's PATCH re-adds the label.
 - **Valid study marker:** the issue is indexed under that NCT. If the title names a different NCT, both NCTs are blocked (`MARKER_INVALID`).
 - **Two issues for one NCT:** `DUPLICATE_MARKER`, the NCT is blocked.
 - **No valid marker:** the title's `[NCT…]` blocks that NCT (`MARKER_INVALID`).
-- **Neither a marker nor a title NCT:** `UNIDENTIFIABLE_ISSUE`. The run continues and exits non-zero (decision 7).
+- **`trialwatch` label but neither a marker nor a title NCT:** `UNIDENTIFIABLE_ISSUE`. The run continues and exits non-zero (decision 7). Unrelated issues, with no label, marker or NCT title, are ignored.
   - Residual risk: if that issue belonged to a study in the source, that study could get a second issue. The report makes this visible to a person.
 - **Blocked NCTs** get no writes until a person repairs the issue.
+- **Pending creates (security review F2):** when a create is ambiguous and can't be found by reading back, its NCT and request ID go into `state/pending-creates.json` (apply runs only). On the next run:
+  - found in the full index (by NCT or request ID) → cleared;
+  - still missing and younger than 15 min → the NCT is blocked (`PENDING_CREATE`);
+  - older than that → cleared (`PENDING_EXPIRED`) and it may be created.
+
+  So idempotency no longer depends on the issue list being up to date immediately after a write, only within 15 minutes [ASSUMPTION]. Dry-run never changes the file. An unreadable file stops the run (`PENDING_STATE_CORRUPT`, exit 4).
 
 ## 7. Exception codes (`reports/<run_id>-exceptions.jsonl`)
 
@@ -71,6 +78,10 @@ The comment then has one line for each changed field, such as `**Status changed:
 | `DUPLICATE_MARKER` | Two issues claim one NCT | continues; NCT blocked |
 | `MARKER_INVALID` | Marker missing or damaged, or it disagrees with the title | continues; NCT blocked |
 | `UNIDENTIFIABLE_ISSUE` | A `trialwatch` issue with no marker and no title NCT | continues |
+| `LABEL_REMOVED` | A tracked issue lost its `trialwatch` label | continues; label re-added on next change |
+| `PENDING_CREATE` | An earlier uncertain create is still settling | continues; NCT blocked this run |
+| `PENDING_EXPIRED` | An uncertain create never appeared within 15 min | continues; may be created |
+| `ANCHOR_UNLOCKED` | The anchor issue isn't locked | reported; `setup --apply` re-locks it |
 | `DATE_REGRESSION` | The source's last-update date is older than the stored one | continues; no write |
 | `WRITE_REJECTED` | GitHub refused a write (4xx) | continues; counts toward the circuit breaker |
 | `WRITE_DEFERRED` | A write clearly wasn't processed (rate limit, connect timeout) | continues after the wait; retried next run |
@@ -89,7 +100,7 @@ The comment then has one line for each changed field, such as `**Status changed:
 | Call | Retry | Result |
 |---|---|---|
 | GitHub GET | Up to 3 attempts on connection errors, timeouts and 502/503/504, with jittered backoff (2 s doubling, 60 s cap). On a rate limit it waits `retry-after`, else until `x-ratelimit-reset`, else 60 s. A wait over 15 min stops the run. | 401/403/404/410 → configuration error (exit 4). Other errors → `LookupFailed`, and no write happens on a failed read (REL-05). |
-| GitHub write (POST, PATCH, PUT) | **Never.** Sent once through the single write gate (CLAUDE.md, REL-03). | `ok` · `rejected` (4xx) · `deferred` (connect timeout, TLS failure, 429/403 rate limit, 503 with `retry-after`) · `ambiguous` (read timeout, reset, 500/502/504, 2xx without an id). Ambiguous → read back by `req` → `reconciled`, or `unknown` + `WRITE_UNCERTAIN`. |
+| GitHub write (POST, PATCH, PUT) | **Never.** Sent once through the single write gate (CLAUDE.md, REL-03). | `ok` · `rejected` (4xx) · `deferred` (connect timeout, 429/403 rate limit, 503 with `retry-after`) · `ambiguous` (read timeout, reset, TLS error, 500/502/504, 2xx without an id). Ambiguous → read back by `req` → `reconciled`, or `unknown` + `WRITE_UNCERTAIN`. |
 | Pacing | 8 s between writes, 1 s during set-up, a budget of 400 writes per run. | |
 
 **Audit trail:** every write gets a `started` entry with the payload hash before it is sent, and an outcome entry after, linked by `attempt_id`. Dry-run records `would-<op>`. Entries are hash-chained, and if an append fails all writes stop (exit 5).
@@ -104,7 +115,7 @@ The comment then has one line for each changed field, such as `**Status changed:
 
 Settled by these runs: a sandbox-only token with Issues read/write can create labels, lock an issue, and comment on a locked issue. API version `2022-11-28` is accepted. A live `ConnectionError` on a GET was retried and recovered (dry run, 2026-11-29).
 
-**Known limitation:** GitHub shows the token's owner (`sophiasiu224`) as the author of every
+**Known limitation:** GitHub shows the token's owner (the developer's personal account) as the author of every
 issue and comment. A fine-grained token acts as the person who created it. `svc-trialwatch` is
 the token's name and the `actor` in the audit trail, not a GitHub identity. A real service
 account needs a GitHub App or a dedicated bot account [ASSUMPTION: out of scope for the
@@ -118,4 +129,5 @@ exercise; required before any regulated use].
 - [ASSUMPTION] An NCT is blocked until a person fixes its issue. There's no automatic repair.
 - [VERIFY] Issue title limit is 256 characters.
 - [VERIFY] A 403/429 rate-limit refusal creates nothing (docs/external-api-limits.md §2).
-- [VERIFY] `state=all` returns closed issues, and the list has no lag right after a create (§3 of the same doc).
+- [VERIFY] `state=all` returns closed issues.
+- [ASSUMPTION] A created issue appears in the issue list within 15 minutes (pending creates, §6). This replaces the earlier [VERIFY] that the list has no lag right after a create: correctness no longer depends on that, so the POL-VAL-001 §9.3 escalation trigger no longer applies [ASSUMPTION: to be confirmed by QA].

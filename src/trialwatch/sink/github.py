@@ -111,6 +111,7 @@ class IssueRef:
     body: str
     labels: list[str] = field(default_factory=list)
     state: str = "open"
+    locked: bool = False
 
 
 @dataclass
@@ -144,7 +145,12 @@ def _parse_issue(raw: Any) -> IssueRef | None:
         if not isinstance(name, str):
             raise LookupFailed("GITHUB_BAD_ISSUE_SHAPE")
         names.append(name)
-    return IssueRef(number=number, title=title, body=body or "", labels=names, state=state)
+    locked = raw.get("locked", False)
+    if not isinstance(locked, bool):
+        raise LookupFailed("GITHUB_BAD_ISSUE_SHAPE")
+    return IssueRef(
+        number=number, title=title, body=body or "", labels=names, state=state, locked=locked
+    )
 
 
 class GitHubClient:
@@ -260,8 +266,13 @@ class GitHubClient:
             url, query = nxt, None  # the next URL already carries the query
         raise LookupFailed("GITHUB_PAGE_CAP")
 
-    def list_issues(self, label: str, since: str | None = None) -> list[IssueRef]:
-        params: dict[str, Any] = {"labels": label, "state": "all", "sort": "created"}
+    def list_issues(self, label: str | None = None, since: str | None = None) -> list[IssueRef]:
+        """All issues (open and closed), optionally filtered by one label. Pull requests are
+        excluded. With no label it lists every issue, so the index can find a tracked issue
+        even after someone removed its `trialwatch` label (security review F1)."""
+        params: dict[str, Any] = {"state": "all", "sort": "created"}
+        if label:
+            params["labels"] = label
         if since:
             params["since"] = since
         out = []
@@ -309,9 +320,13 @@ class GitHubClient:
                 timeout=TIMEOUT,
                 allow_redirects=False,
             )
-        except (requests.ConnectTimeout, requests.exceptions.SSLError) as exc:
-            # Failed before the request could be sent: clearly not processed.
+        except requests.ConnectTimeout as exc:
+            # Failed while connecting, so the request was never sent: clearly not processed.
             return WriteResult(Outcome.DEFERRED, reason=type(exc).__name__)
+        except requests.exceptions.SSLError as exc:
+            # A TLS error can also happen after the request was sent, so it may have been
+            # applied: AMBIGUOUS, reconcile by reading (security review F7).
+            return WriteResult(Outcome.AMBIGUOUS, reason=type(exc).__name__)
         except (
             requests.ConnectionError,
             requests.Timeout,

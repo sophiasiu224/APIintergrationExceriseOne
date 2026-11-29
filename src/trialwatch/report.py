@@ -18,7 +18,7 @@ from collections import Counter
 from datetime import UTC, datetime
 
 _CODE = re.compile(r"^[A-Z_]{1,40}$")
-_NCT = re.compile(r"^NCT\d{8}$")
+_NCT = re.compile(r"^NCT[0-9]{8}$")
 
 
 class ExceptionReport:

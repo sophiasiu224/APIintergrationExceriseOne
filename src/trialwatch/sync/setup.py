@@ -36,16 +36,24 @@ class SetupResult:
     failures: int = 0
 
 
-def find_anchor(gh: GitHubClient, report: ExceptionReport) -> int | None:
-    """The anchor issue number, or None. More than one → DUPLICATE_ANCHOR, use the oldest."""
-    found = [
-        i.number
-        for i in gh.list_issues(render.LABEL_ANCHOR)
-        if (m := render.parse_marker(i.body)) and m["kind"] == "anchor-root"
-    ]
+def find_anchor(gh: GitHubClient, report: ExceptionReport) -> tuple[int | None, bool]:
+    """(anchor issue number or None, locked). More than one → DUPLICATE_ANCHOR, use the
+    oldest. An unlocked anchor → ANCHOR_UNLOCKED (security review F6)."""
+    found = sorted(
+        (
+            i
+            for i in gh.list_issues(render.LABEL_ANCHOR)
+            if (m := render.parse_marker(i.body)) and m["kind"] == "anchor-root"
+        ),
+        key=lambda i: i.number,
+    )
     if len(found) > 1:
-        report.add("DUPLICATE_ANCHOR", None, max(found))
-    return min(found) if found else None
+        report.add("DUPLICATE_ANCHOR", None, found[-1].number)
+    if not found:
+        return None, False
+    if not found[0].locked:
+        report.add("ANCHOR_UNLOCKED", None, found[0].number)
+    return found[0].number, found[0].locked
 
 
 def _write(audit, report, apply, sleep, op, payload, send, **ids):
@@ -104,7 +112,21 @@ def run_setup(
                 res.labels_created += 1
             else:
                 res.failures += 1
-    res.anchor_number = find_anchor(gh, report)
+    res.anchor_number, locked = find_anchor(gh, report)
+    if res.anchor_number is not None and not locked:
+        # Re-lock an anchor that was created but never locked, or was unlocked (F6).
+        lock = _write(
+            audit,
+            report,
+            apply,
+            sleep,
+            "lock-anchor",
+            {"lock_reason": "resolved"},
+            lambda: gh.lock_issue(res.anchor_number),
+            issue_number=res.anchor_number,
+        )
+        if lock is not None and lock.outcome is not Outcome.OK:
+            res.failures += 1
     if res.anchor_number is None:
         payload = {
             "title": render.ANCHOR_TITLE,

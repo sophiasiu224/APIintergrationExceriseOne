@@ -38,7 +38,7 @@ MARKER_KEYS: dict[str, dict[str, str]] = {
     "study": {
         "nct": NCT_PATTERN[1:-1],
         "status": r"[A-Z_]{1,40}",
-        "last_update": r"\d{4}-\d{2}-\d{2}",
+        "last_update": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
         "fp": _SHA,
         "req": r"[0-9a-f]{32}",
     },
@@ -51,7 +51,7 @@ MARKER_KEYS: dict[str, dict[str, str]] = {
     "anchor-root": {},
     "anchor": {
         "run": r"[A-Za-z0-9_-]{1,64}",
-        "entries": r"\d{1,9}",
+        "entries": r"[0-9]{1,9}",
         "head": _SHA,
     },
 }

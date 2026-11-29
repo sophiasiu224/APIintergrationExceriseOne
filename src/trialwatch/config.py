@@ -7,8 +7,11 @@
 - TRIALWATCH_CODE_VERSION: git SHA baked into the container image (ADR-0001 D9). Locally it is
   read from git; `--apply` is refused when it is unknown or the working tree is dirty (RSK-14).
 
-`load_env_file` lets an operator pass `--env-file <path>`. It only sets variables that aren't
-already set, and error messages name variables, never values (SEC-01, SEC-02).
+`load_env_file` lets an operator pass `--env-file <path>`. It only sets the allow-listed
+ENV_FILE_NAMES that aren't already set. Anything else in the file is ignored, so a file can't
+set TRIALWATCH_CODE_VERSION (which would skip the dirty-tree check) or GIT_* variables
+(security review F3). Error messages name variables, never values (SEC-01, SEC-02).
+git runs with GIT_* variables removed from its environment.
 
 Ref: ADR-0001 D3, D9; URS-14, URS-15; RSK-03, RSK-14; api-client-standards SEC-01/02/04.
 """
@@ -25,6 +28,9 @@ REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 UNKNOWN = "unknown"
+ENV_FILE_NAMES = frozenset(
+    {"GITHUB_TOKEN", "SANDBOX_REPO", "TRIALWATCH_ACTOR", "ANTHROPIC_API_KEY"}
+)
 
 
 class ConfigError(Exception):
@@ -51,15 +57,17 @@ class Settings:
         )
 
 
-def load_env_file(path: str) -> list[str]:
-    """Read KEY=VALUE lines into os.environ without overriding what's set. Returns the
-    names it set. Values are never printed or returned."""
+def load_env_file(path: str) -> tuple[list[str], int]:
+    """Read allow-listed KEY=VALUE lines into os.environ without overriding what's set.
+    Returns (names set, number of lines ignored). Values are never printed or returned;
+    ignored names aren't returned either, because the file is untrusted input."""
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         raise ConfigError("ENV_FILE_UNREADABLE") from None
     set_names: list[str] = []
+    ignored = 0
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -67,12 +75,15 @@ def load_env_file(path: str) -> list[str]:
         if not m:
             continue  # not a KEY=VALUE line; ignored without echoing it
         name, value = m.group(1), m.group(2)
+        if name not in ENV_FILE_NAMES:
+            ignored += 1
+            continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         if name not in os.environ:
             os.environ[name] = value
             set_names.append(name)
-    return set_names
+    return set_names, ignored
 
 
 def code_version() -> tuple[str, bool]:
@@ -83,10 +94,12 @@ def code_version() -> tuple[str, bool]:
     git = shutil.which("git")
     if not git or os.path.dirname(os.path.realpath(git)) == os.path.realpath(os.getcwd()):
         return UNKNOWN, False
+    clean_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
         sha = subprocess.run(  # noqa: S603 - fixed argv, no shell
             [git, "rev-parse", "--short=12", "HEAD"],
             capture_output=True,
+            env=clean_env,
             text=True,
             timeout=10,
             check=False,
@@ -94,6 +107,7 @@ def code_version() -> tuple[str, bool]:
         dirty = subprocess.run(  # noqa: S603
             [git, "status", "--porcelain", "--untracked-files=no"],
             capture_output=True,
+            env=clean_env,
             text=True,
             timeout=10,
             check=False,

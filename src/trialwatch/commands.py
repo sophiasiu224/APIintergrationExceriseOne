@@ -33,13 +33,14 @@ from trialwatch.sink.github import GitHubClient, GitHubConfigError, GitHubError,
 from trialwatch.source.ctgov import CtGovClient, SourceConfigError, SourceError
 from trialwatch.sync.executor import Executor
 from trialwatch.sync.index import build_index
+from trialwatch.sync.pending import PendingCorrupt, PendingCreates
 from trialwatch.sync.planner import plan
 from trialwatch.sync.setup import find_anchor, post_anchor, run_setup
 
 log = logging.getLogger("trialwatch.sync")
 
 EXIT_OK, EXIT_FAILURES, EXIT_ABORTED, EXIT_LOCKED, EXIT_CONFIG, EXIT_INTERNAL = 0, 1, 2, 3, 4, 5
-NCT = re.compile(r"^NCT\d{8}$")
+NCT = re.compile(r"^NCT[0-9]{8}$")
 
 
 @dataclass
@@ -196,7 +197,7 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
         missing = [n for n in needed if n not in labels]
         for _ in missing:
             report.add("LABEL_MISSING")
-        anchor = find_anchor(gh, report)
+        anchor, _locked = find_anchor(gh, report)
         if anchor is None:
             report.add("ANCHOR_MISSING")
         if args.apply and (missing or anchor is None):
@@ -206,7 +207,16 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
             )
             _emit(summary)
             return EXIT_CONFIG
-        index = build_index(gh.list_issues(render.LABEL_TRACKED), report)
+        # Every issue, not only labelled ones, so a removed label can't cause a duplicate (F1).
+        index = build_index(gh.list_issues(), report)
+        try:
+            pending = PendingCreates(paths.state)
+        except PendingCorrupt as exc:
+            audit.append("run", "error", op="sync-end", reason=str(exc))
+            summary.update(outcome="aborted", error=str(exc))
+            _emit(summary)
+            return EXIT_CONFIG
+        pending.reconcile(index, report, args.apply)
         # 3. plan and execute
         studies = checked.studies
         if args.only:
@@ -225,6 +235,7 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
             settings.actor,
             args.apply,
             run_started=started,
+            pending=pending if args.apply else None,
             **kwargs,
         )
         stats = executor.run(actions)
