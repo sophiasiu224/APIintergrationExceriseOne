@@ -161,8 +161,8 @@ explains why.
 - **Score:** 3 × 2 = High (6). **Residual:** 2 × 1 = Low (2).
 - **Controls:**
   - Preventive: each record is validated into a typed model, and a missing required field fails
-    validation rather than getting a default. Field names come from a live response
-    [VERIFY: Module 2].
+    validation rather than getting a default. Field names were checked against a live
+    response on 2026-11-29 (`docs/source-api-fields.md`).
   - Detective: failed records go to the dead-letter file with a reason code. The quarantine count
     is in the run summary, and the run exits non-zero.
 - **Linked tests:** `test_malformed_record_quarantined`, `test_missing_required_field_quarantined`,
@@ -268,7 +268,7 @@ document only proposes it.
 | Ref | Item | Type |
 |---|---|---|
 | RSK-02 | All writes go through one gated function | [ASSUMPTION] |
-| RSK-07 | Field names confirmed against the live API | [VERIFY] |
+| RSK-07 | Field names confirmed against the live API | Done 2026-11-29 (`docs/source-api-fields.md`) |
 | RSK-09 | Last known values stored in the issue marker, not only in `state/` | [ASSUMPTION] |
 | RSK-11 | Stale lock is cleared by a person, never broken automatically | [ASSUMPTION] |
 | RSK-14 | Apply is refused when the code version is unknown | [ASSUMPTION] |

@@ -75,7 +75,7 @@ written to a dead-letter file with its NCT ID (if present) and a fixed reason co
 in the run summary, and does not stop the run.
 - *Acceptance:* a run with one deliberately broken record quarantines it, processes the others,
   and reports `quarantined = 1`.
-- Field names come from a live response, not memory [VERIFY: confirm in Module 2].
+- Field names come from a live response, not memory (checked 2026-11-29, `docs/source-api-fields.md`).
 
 **URS-03 Resilient, polite source calls** (Medium)
 Every HTTP call shall have a timeout. Read (GET) calls that fail with a transient error (timeout,
@@ -172,8 +172,10 @@ values.
 ### 6.6 AI summary
 
 **URS-16 AI drafts only, under human review** (Critical: AI human review)
-The AI step shall only draft text. It has no tools and performs no actions. Every AI summary is
-posted with the visible marker "AI-generated draft – not verified" and the `ai-draft` label.
+The AI step shall only draft text. It has no tools and performs no actions. A draft is made when
+a tracked issue is created and each time a change comment is posted (URS-06), as a separate
+comment. Every AI summary is posted with the visible marker "AI-generated draft – not verified"
+and the `ai-draft` label. The system never removes that label.
 - *Acceptance:* every posted AI summary has the marker and the label. The model call is made with
   no tools defined.
 
@@ -224,7 +226,7 @@ change carries a test, a URS or risk reference and a changelog line (POL-VAL-001
 
 | Ref | Item | Type |
 |---|---|---|
-| URS-02 | Exact ClinicalTrials.gov v2 field names for NCT ID, status and last-update date | [VERIFY] |
+| URS-02 | Exact ClinicalTrials.gov v2 field names for NCT ID, status and last-update date | Done 2026-11-29: see `docs/source-api-fields.md` |
 | URS-06 | Only overall status and last-update date count as a change | [ASSUMPTION] |
 | URS-08 | Pause length between writes | [ASSUMPTION] |
 | URS-10 | Circuit-breaker threshold | [ASSUMPTION] |
