@@ -147,6 +147,13 @@ class TestDecoding(unittest.TestCase):
         client, _, _ = make([FakeResponse(raw=raw)])
         self.assertEqual(client.get_json("/x")["t"], "Sjögren — ±5%")
 
+    def test_absurdly_nested_json_is_a_bad_response_not_a_crash(self):
+        """Third review F2: deep nesting used to raise an uncaught RecursionError."""
+        client, _, _ = make([FakeResponse(raw=b"[" * 100_000 + b"]" * 100_000)])
+        with self.assertRaises(SourceBadResponse) as ctx:
+            client.get_json("/x")
+        self.assertEqual(ctx.exception.code, "SOURCE_NOT_JSON")
+
     def test_non_json_or_non_object_is_an_error_not_empty(self):
         """REL-05 / REL-06: an odd body is never read as 'no data'."""
         cases = [

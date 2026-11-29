@@ -191,5 +191,7 @@ def parse_study(raw: Any) -> Study:
 
 def record_sha256(raw: Any) -> str:
     """Hash of the raw record (canonical JSON), so a quarantined record can be identified."""
-    canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # ensure_ascii=True: a lone surrogate (valid JSON, not encodable as UTF-8) is escaped
+    # instead of raising UnicodeEncodeError mid-quarantine (third review 2026-11-29, F1).
+    canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

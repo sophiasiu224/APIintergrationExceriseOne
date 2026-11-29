@@ -186,6 +186,15 @@ class TestValidateAndQuarantine(unittest.TestCase):
         self.assertEqual(out.duplicates, 1)
         self.assertEqual(out.reasons, {"SOURCE_DUPLICATE": 1})
 
+    def test_lone_surrogate_record_is_quarantined_not_crashed(self):
+        """Third review F1: a lone surrogate (valid JSON) used to raise UnicodeEncodeError."""
+        raw = json.loads('{"protocolSection": {"identificationModule": {"nctId": "\\ud800"}}}')
+        out = validate_items([(0, 0, raw)], self.writer)
+        self.assertEqual(out.quarantined, 1)
+        (entry,) = self.entries()
+        self.assertEqual(len(entry["record_sha256"]), 64)
+        self.assertIsNone(entry["nct_id"])
+
     def test_quarantine_file_is_append_only(self):
         validate_items([(0, 0, study(nct="bad1"))], self.writer)
         validate_items([(0, 1, study(nct="bad2"))], self.writer)

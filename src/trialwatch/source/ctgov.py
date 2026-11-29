@@ -189,7 +189,7 @@ class CtGovClient:
                 _DeadlineExceeded,
             ) as exc:
                 # ConnectTimeout, ReadTimeout, refused/reset connections, a body cut off
-                # mid-transfer, or the total deadline. All safe to retry: this is a GET.
+                # mid-transfer, or the soft deadline. All safe to retry: this is a GET.
                 reason, wait = type(exc).__name__, self._backoff(attempt)
                 last_status = None
             except requests.RequestException as exc:
@@ -227,7 +227,7 @@ class CtGovClient:
         return ceiling * (0.5 + 0.5 * self.rand())
 
     def _read_body(self, resp: requests.Response, started: float) -> bytes:
-        """Read a streamed body within the size cap and the total deadline (F4)."""
+        """Read a streamed body within the size cap and the soft deadline (F4)."""
         declared = resp.headers.get("Content-Length", "")
         if declared.isascii() and declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
             raise SourceBadResponse("SOURCE_RESPONSE_TOO_LARGE", resp.status_code)
@@ -265,7 +265,8 @@ class CtGovClient:
             raise SourceBadResponse("SOURCE_NOT_JSON", 200)
         try:
             data = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            # RecursionError: absurdly deep nesting is a bad response, not a crash (F2).
             raise SourceBadResponse("SOURCE_NOT_JSON", 200) from None
         if not isinstance(data, dict):
             raise SourceBadResponse("SOURCE_BAD_SHAPE", 200)

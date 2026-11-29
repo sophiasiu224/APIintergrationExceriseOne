@@ -49,6 +49,12 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for third review `docs/security-reviews/2026-11-29-feat-source-client-3.md`:
+- F1: `record_sha256` uses `ensure_ascii=True`, so a lone-surrogate value in an invalid record is escaped instead of raising `UnicodeEncodeError` and stopping the fetch with exit 5. New test. Ref: URS-02, URS-10, REL-08.
+- F2: `_decode` treats `RecursionError` from deeply nested JSON as `SOURCE_NOT_JSON` (exit 2), not a crash (exit 5). New test. Ref: URS-03, REL-06.
+- Two leftover "total deadline" comments in `ctgov.py` now say "soft deadline".
+- These fixes were merged without a fourth security review, by the developer's decision. Neither changes the design (one argument and one added exception type).
+
 Fixes for re-review `docs/security-reviews/2026-11-29-feat-source-client-2.md`:
 - F1: the `lastUpdatePostDateStruct.type` validator checks for a string before the set lookup, so a list or dict there no longer raises an uncaught `TypeError` that stopped the whole fetch with exit 5. It is dropped like any unknown value. A new test sends 7 odd value types into all 12 mapped fields and checks that `parse_study` only ever returns or raises `RecordInvalid`. Ref: URS-02, URS-10, REL-08.
 - F2: the per-request deadline is documented honestly as soft. It is checked per chunk, and chunks are now 8 KiB instead of 64 KiB. A normal or stalled server is caught within about 120 s. A hostile byte-dripping server is bounded only by the scheduler's run-time limit, now recorded in ADR-0001 D9 as 2 hours [ASSUMPTION]. This corrects the earlier changelog line that called it a "total deadline". Ref: URS-03, REL-01.
