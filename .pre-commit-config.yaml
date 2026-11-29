@@ -34,6 +34,22 @@ repos:
 
   - repo: local
     hooks:
+      # Slower checks run before `git push`, not on every commit. Install once with:
+      #   pre-commit install --hook-type pre-commit --hook-type pre-push
+      - id: unittest
+        name: Run all unittest suites
+        language: system
+        entry: python -I scripts/run_tests.py
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: pip-audit
+        name: Check libraries for known vulnerabilities
+        language: system
+        entry: pip-audit --strict -r requirements.txt -r requirements-dev.txt
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
       - id: forbid-runtime-and-secret-files
         name: Refuse .env, state/ and audit/ files
         language: fail

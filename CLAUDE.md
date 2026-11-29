@@ -19,20 +19,32 @@ last-update change, and an optional AI summary marked unverified that a human mu
 be idempotent, auditable, least-privilege and safe to run unattended. Read `brief.md` for the
 module checklist before starting a module.
 
-Current state: no application code yet. What exists is the governance scaffolding: the policy,
-the validation-pack skill and an agent hook. Module 0 docs (`docs/URS.md`,
-`docs/risk-assessment.md`, `docs/adr/`) don't exist yet. They are the URS/risk IDs that every
-change must reference.
+Current state: Module 0 design is done (`docs/URS.md`, `docs/risk-assessment.md`,
+`docs/adr/0001-tech-choices.md`). These hold the URS/risk IDs that every change must reference.
+`src/trialwatch/` is an empty skeleton following ADR-0001 D3: module stubs with docstrings only,
+and a CLI that parses `--apply`/`--ai` and does nothing else. The audit-trail package is
+`trialwatch.audittrail`, never `audit`, because any folder named `audit/` is gitignored and
+blocked by the guards.
 
 ## Commands
+Set-up: `python -m pip install -r requirements-dev.txt` then `pip install --no-deps -e .`, and
+`pre-commit install --hook-type pre-commit --hook-type pre-push`.
 Tests are stdlib `unittest`, always run with `python -I`:
 ```
+python -I scripts/run_tests.py                                        # every suite, as CI runs them
+python -I -m unittest discover -s tests                               # application tests only
 python -I -m unittest discover -s .claude/hooks -p "test_*.py"
 python -I -m unittest discover -s .claude/skills/validation-pack/scripts -p "test_*.py"
 python -I -m unittest .claude/hooks/test_block_audit_access.py        # single file (or module.Class.test_name)
 python -I .claude/skills/validation-pack/scripts/check_audit_summary.py evidence/audit-summary.json
 ```
-Lint: `ruff check .`. A PostToolUse hook already runs `ruff check --fix .` after every Edit/Write.
+Lint: `ruff check .` and `ruff format --check .`. A PostToolUse hook already runs
+`ruff check --fix .` after every Edit/Write. Library check: `pip-audit --strict -r requirements.txt -r requirements-dev.txt`.
+
+Automatic checks: `.github/workflows/ci.yml` runs on every push and every PR to `main`. Its jobs
+are lint, test, deps (pip-audit), secrets (gitleaks over full history, checksum-pinned) and
+container (skipped until a `Dockerfile` exists). Actions are pinned to commit SHAs. Locally,
+pre-commit runs the fast checks on commit, and the tests plus pip-audit on push.
 
 ## Governance architecture (spans several files)
 - **`docs/policy/validation-policy.md` (POL-VAL-001)** is the source of truth for validation.

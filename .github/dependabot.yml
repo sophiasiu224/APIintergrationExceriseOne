@@ -1,0 +1,18 @@
+# Proposes updates for vulnerable or outdated libraries and actions as PRs.
+# Every update still goes through CI and review. Ref: URS-22; RSK-03.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore

@@ -53,7 +53,7 @@ and risk assessment set out what "safe" means. This ADR records how the system w
 | `sync.planner` | Pure function: (studies, index) → actions | URS-05, 06 · RSK-09 |
 | `sync.executor` | Applies actions, counts failures, trips the circuit breaker | URS-10 |
 | `ai.drafter` | Claude call with no tools, then schema, confidence and grounding checks | URS-16–20 · RSK-05, 06 |
-| `audit.writer` / `audit.verify` | Hash-chained JSONL log, verifier writes the schema v1 summary | URS-12, 13 · RSK-04 |
+| `audittrail.writer` / `audittrail.verify` | Hash-chained JSONL log, verifier writes the schema v1 summary. Named `audittrail`, not `audit`, so it doesn't collide with the gitignored runtime `audit/` folder or the guards that block it | URS-12, 13 · RSK-04 |
 | `lock` | Exclusive lock file. A stale lock is reported, never broken automatically | URS-11 · RSK-10, 11 |
 
 Exit codes are defined in D10.
@@ -510,7 +510,7 @@ patches**. No duplicate comment.
 
 ### Step 9. Evidence (from the audit log to the validation pack)
 
-`audit.verify` recomputes the hash chain over all entries, compares each run's head with the
+`audittrail.verify` recomputes the hash chain over all entries, compares each run's head with the
 anchor comments on #1, and writes `evidence/audit-summary.json` (schema v1, *mock* values):
 
 ```json
