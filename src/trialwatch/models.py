@@ -80,7 +80,11 @@ def _known_phases(value: Any) -> Any:
 
 
 def _known_date_type(value: Any) -> Any:
-    """Display-only field: an unknown value is dropped instead of failing the record."""
+    """Display-only field: an unknown value is dropped instead of failing the record.
+    The isinstance check comes first: a list or dict is unhashable, and the TypeError from a
+    set lookup would escape pydantic and stop the whole run (re-review 2026-11-29, F1)."""
+    if not isinstance(value, str):
+        return None
     return value if value in {t.value for t in DateType} else None
 
 

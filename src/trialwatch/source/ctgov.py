@@ -14,9 +14,14 @@ Behaviour (api-client-standards rule IDs in brackets):
   must be JSON objects [REL-06].
 - https only, host allowlist, redirects not followed [SEC-03, SEC-06]. The session ignores
   proxy, CA-bundle and .netrc settings from the environment (security review F3).
-- Each response is streamed with a size cap (MAX_RESPONSE_BYTES) and a total deadline per
+- Each response is streamed with a size cap (MAX_RESPONSE_BYTES) and a soft deadline per
   request (REQUEST_DEADLINE), because the read timeout only limits each socket read (F4).
   Too large is an error; past the deadline is retried like a timeout.
+  The deadline is checked after every CHUNK_SIZE (8 KiB) read, so it is not a hard limit.
+  A normal or stalled server is caught within REQUEST_DEADLINE plus one read timeout (120 s).
+  A hostile server dripping a byte just under every 30 s could keep a single chunk open
+  longer. The client can't bound that without a watchdog thread. The outer guard is the
+  scheduler's run-time limit (ADR-0001 D9) (re-review 2026-11-29, F2).
 - Only the fields TrialWatch uses are requested [SEC-08].
 - Logs carry the path, page number, status codes and exception type names only. Never URLs
   with query strings, bodies or headers [SEC-05].
@@ -66,8 +71,8 @@ TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 API_VERSION_RE = re.compile(r"^\d{1,4}(\.\d{1,4}){0,3}$")  # validated before output (F1)
 RETRY_AFTER_SECONDS_RE = re.compile(r"^[0-9]{1,9}$")  # ASCII digits only (F2)
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # a 200-study page is about 0.7 MB
-REQUEST_DEADLINE = 90.0  # seconds for one whole request, including the body
-CHUNK_SIZE = 64 * 1024
+REQUEST_DEADLINE = 90.0  # soft limit for one whole request, checked per chunk (see above)
+CHUNK_SIZE = 8 * 1024  # small, so the deadline is checked often
 
 # The 11 fields TrialWatch uses (docs/source-api-fields.md §2). An invalid name gives HTTP 400.
 FIELDS = (
@@ -112,7 +117,7 @@ class SourcePaginationError(SourceError):
 
 
 class _DeadlineExceeded(Exception):
-    """The whole request took longer than REQUEST_DEADLINE. Retried like a timeout."""
+    """The request passed REQUEST_DEADLINE (checked per chunk). Retried like a timeout."""
 
 
 @dataclass

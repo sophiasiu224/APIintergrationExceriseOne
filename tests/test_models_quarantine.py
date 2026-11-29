@@ -53,6 +53,39 @@ class TestParseStudy(unittest.TestCase):
         self.assertIsNone(s.last_update_type)
         self.assertEqual(s.last_update.isoformat(), "2024-08-16")
 
+    def test_non_text_date_type_never_escapes_as_an_exception(self):
+        """Re-review F1: a list or dict here used to raise an uncaught TypeError."""
+        for bad in (["ACTUAL"], {"a": 1}, 5, None):
+            with self.subTest(value=bad):
+                s = parse_study(study(statusModule__lastUpdatePostDateStruct__type=bad))
+                self.assertIsNone(s.last_update_type)
+
+    def test_no_malformed_value_escapes_parse_study(self):
+        """REL-08: whatever shape a field has, parse_study either returns or raises
+        RecordInvalid, so one record can never stop the run."""
+        odd_values = (["x"], {"a": 1}, 5, 1.5, True, "", None)
+        fields = (
+            "identificationModule__nctId",
+            "identificationModule__briefTitle",
+            "statusModule__overallStatus",
+            "statusModule__statusVerifiedDate",
+            "statusModule__lastUpdatePostDateStruct__date",
+            "statusModule__lastUpdatePostDateStruct__type",
+            "designModule__studyType",
+            "designModule__phases",
+            "sponsorCollaboratorsModule__leadSponsor__name",
+            "conditionsModule__conditions",
+            "descriptionModule__briefSummary",
+            "eligibilityModule__eligibilityCriteria",
+        )
+        for path in fields:
+            for value in odd_values:
+                with self.subTest(field=path, value=value):
+                    try:
+                        parse_study(study(**{path: value}))
+                    except RecordInvalid:
+                        pass
+
     def test_unknown_study_type_is_kept_but_shown_as_unrecognised(self):
         s = parse_study(study(designModule__studyType="NEW_KIND"))
         self.assertEqual(s.study_type_display, "unrecognised")

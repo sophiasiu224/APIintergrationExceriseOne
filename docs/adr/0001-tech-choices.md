@@ -147,6 +147,12 @@ Each quarantined record writes one JSONL line to `dead-letter/`:
 - Compose uses `env_file: .env` and mounts `state/`, `audit/` and `dead-letter/` as volumes.
 - Windows Task Scheduler runs `docker compose run --rm trialwatch --apply` on a schedule
   [ASSUMPTION: daily].
+- The scheduled task has **"Stop the task if it runs longer than" set to 2 hours**
+  [ASSUMPTION: the first full load needs up to about an hour of paced writes]. That is the
+  hard outer limit on a run. The client's own per-request deadline is soft (checked per
+  8 KiB chunk), so a hostile server that drips data can only be stopped from outside
+  (re-review 2026-11-29 F2, `docs/security-reviews/2026-11-29-feat-source-client-2.md`). A
+  stopped run exits non-zero, and the next run continues safely because runs are idempotent.
 - CI (GitHub Actions) runs lint, tests, the container build and scans only. It never runs the
   sync and never holds the sandbox token.
 - **Why:** the audit log stays on persistent local storage. A scheduled GitHub Actions run would

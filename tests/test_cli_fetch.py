@@ -68,12 +68,26 @@ class TestFetchCommand(unittest.TestCase):
         self.assertEqual(summary["error"], "SOURCE_RETRIES_EXHAUSTED")
 
     def test_summary_holds_no_study_text(self):
-        """SEC-05: counts, IDs, enums and hashes only."""
-        raw = study(title="TITLE-MARKER", descriptionModule__briefSummary="SUMMARY-MARKER")
+        """SEC-05: counts, IDs, enums and hashes only. Covers every source value the summary
+        prints, including phases (review F1)."""
+        raw = study(
+            title="TITLE-MARKER",
+            descriptionModule__briefSummary="SUMMARY-MARKER",
+            designModule__phases=["PHASE-MARKER"],
+            designModule__studyType="TYPE-MARKER",
+        )
         _, summary = self.run_fetch([version(), page([raw], total=1), version()])
         text = json.dumps(summary)
-        self.assertNotIn("TITLE-MARKER", text)
-        self.assertNotIn("SUMMARY-MARKER", text)
+        for marker in ("TITLE-MARKER", "SUMMARY-MARKER", "PHASE-MARKER", "TYPE-MARKER"):
+            self.assertNotIn(marker, text)
+        self.assertEqual(summary["sample"][0]["phases"], ["UNRECOGNISED"])
+
+    def test_injected_api_version_never_reaches_the_summary(self):
+        """Review F1: a bad apiVersion aborts the fetch; it is never printed."""
+        bad = FakeResponse(body={"apiVersion": "VERSION-MARKER", "dataTimestamp": "x"})
+        code, summary = self.run_fetch([bad])
+        self.assertEqual(code, cli.EXIT_ABORTED)
+        self.assertNotIn("VERSION-MARKER", json.dumps(summary))
 
 
 if __name__ == "__main__":
