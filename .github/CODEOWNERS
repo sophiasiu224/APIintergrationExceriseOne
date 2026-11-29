@@ -1,0 +1,17 @@
+# Named approver for changes. Ref: URS-22, POL-VAL-001 §4 and §11.
+# GitHub does not let the author approve their own PR. While working alone, branch protection
+# must not require an approving review, and self-review is recorded in a PR comment
+# [ASSUMPTION: solo-practice exception, to be set in Module 1].
+
+# Default owner for everything
+*                          @sophiasiu224
+
+# Sensitive paths: governance, CI, agent config and safety checks
+/docs/                     @sophiasiu224
+/.github/                  @sophiasiu224
+/.claude/                  @sophiasiu224
+/.pre-commit-config.yaml   @sophiasiu224
+/.gitignore                @sophiasiu224
+/ruff.toml                 @sophiasiu224
+/requirements-dev.txt      @sophiasiu224
+/CHANGELOG.md              @sophiasiu224

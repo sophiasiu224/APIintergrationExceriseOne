@@ -1,0 +1,116 @@
+# Automatic checks on every push and pull request.
+# Ref: URS-15 (no secrets), URS-21 (container), URS-22 (controlled change); RSK-03, RSK-14;
+# POL-VAL-001 §11. CI never holds the sandbox token and never runs the sync (ADR-0001 D9).
+# Third-party actions are pinned to commit SHAs (looked up 2026-11-29); Dependabot proposes updates.
+name: ci
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  lint:
+    name: Code tidiness (ruff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CI tools (hash-pinned)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    name: Tests (unittest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install runtime dependencies and the package
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+          # Build with the hash-pinned setuptools above, not a fresh unpinned download.
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
+      - name: Application tests
+        run: python -I -m unittest discover -s tests -v
+      - name: Agent hook tests
+        run: python -I -m unittest discover -s .claude/hooks -p "test_*.py" -v
+      - name: Validation-pack script tests
+        run: python -I -m unittest discover -s .claude/skills/validation-pack/scripts -p "test_*.py" -v
+
+  deps:
+    name: Library security (pip-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CI tools (hash-pinned)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
+      - name: Audit runtime, developer and CI requirements (all hash-pinned)
+        run: python -I scripts/run_pip_audit.py
+
+  secrets:
+    name: Leaked secrets (gitleaks, full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      # From the official gitleaks_8.30.1_checksums.txt, recorded 2026-11-29.
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum verified)
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan all commits
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 .'
+
+  container:
+    name: Container builds (docker)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image (skipped until a Dockerfile exists, Module 7)
+        run: |
+          if [ ! -f Dockerfile ]; then
+            echo "::notice::No Dockerfile yet. Container build skipped (Module 7 adds it)."
+            exit 0
+          fi
+          docker build --build-arg "GIT_SHA=${GITHUB_SHA}" -t trialwatch:ci .

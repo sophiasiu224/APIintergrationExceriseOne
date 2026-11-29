@@ -1,0 +1,19 @@
+# TrialWatch package metadata. Ref: ADR-0001 D1, D2; URS-22.
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trialwatch"
+version = "0.0.0"
+description = "Sync ClinicalTrials.gov studies into GitHub Issues, safely and auditably (practice project)."
+requires-python = ">=3.13"
+# Runtime dependencies are pinned with hashes in requirements.txt and added with the module
+# that first needs them (ADR-0001 D2). None are needed yet.
+dependencies = []
+
+[project.scripts]
+trialwatch = "trialwatch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

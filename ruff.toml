@@ -1,0 +1,11 @@
+# Ruff settings. Ref: URS-22, POL-VAL-001 §11.
+target-version = "py313"
+line-length = 100
+
+[lint]
+# E/W style, F errors, I imports, B likely bugs, UP modern syntax, S security (bandit rules).
+select = ["E", "W", "F", "I", "B", "UP", "S"]
+
+[lint.per-file-ignores]
+# unittest files may use assert.
+"**/test_*.py" = ["S101"]

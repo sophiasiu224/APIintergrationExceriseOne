@@ -1,0 +1,10 @@
+# Developer tools. Compiled with hashes into requirements-dev.txt (re-review 2026-11-29, F5):
+#   uv pip compile --universal --python-version 3.13 --generate-hashes requirements-dev.in -o requirements-dev.txt
+# Install with: pip install --require-hashes -r requirements-dev.txt
+# Keep ruff in step with requirements-ci.in and .pre-commit-config.yaml.
+pre-commit==4.7.0
+ruff==0.17.6
+pip-audit==2.10.1
+# Build backend for the local editable install with --no-build-isolation, so it's hash-checked
+# too (security review 3, F2). Keep in step with pyproject.toml and requirements-ci.in.
+setuptools==84.2.1

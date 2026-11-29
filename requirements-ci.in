@@ -1,0 +1,6 @@
+# Tools CI installs. Compiled with hashes into requirements-ci.txt (security review F3):
+#   uv pip compile --universal --python-version 3.13 --generate-hashes requirements-ci.in -o requirements-ci.txt
+# Keep versions in step with requirements-dev.txt and .pre-commit-config.yaml.
+ruff==0.17.6
+pip-audit==2.10.1
+setuptools==84.2.1
