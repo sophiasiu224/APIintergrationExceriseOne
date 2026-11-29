@@ -27,7 +27,9 @@ and a CLI that parses `--apply`/`--ai` and does nothing else. The audit-trail pa
 blocked by the guards.
 
 ## Commands
-Set-up: `python -m pip install --require-hashes -r requirements-dev.txt` then `pip install --no-deps -e .`, and
+Set-up: `python -m pip install --require-hashes -r requirements-dev.txt`, then
+`python -m pip install --no-deps --no-build-isolation -e .` (builds with the hash-pinned
+setuptools from the dev lock, the same way CI does), and
 `pre-commit install --hook-type pre-commit --hook-type pre-push`.
 Tests are stdlib `unittest`, always run with `python -I`:
 ```

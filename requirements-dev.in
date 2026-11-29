@@ -5,3 +5,6 @@
 pre-commit==4.7.0
 ruff==0.17.6
 pip-audit==2.10.1
+# Build backend for the local editable install with --no-build-isolation, so it's hash-checked
+# too (security review 3, F2). Keep in step with pyproject.toml and requirements-ci.in.
+setuptools==84.2.1
