@@ -5,6 +5,32 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Added
+- GitHub Issues sink and sync engine (Modules 3–4). Ref: URS-04 to URS-15, RSK-01 to RSK-04, RSK-09 to RSK-14, ADR-0001 D4/D5/D7/D10, api-client-standards REL-01 to REL-10, SEC-01 to SEC-07, AUD-01 to AUD-06.
+  - `sink/github.py`:
+    - Reads: GET only, with timeouts, bounded retry and backoff, rate-limit waits capped at 15 min, and fail-closed `Link` pagination. Pull requests are excluded.
+    - Writes: one write gate, refused without `--apply`. Each write is sent once and classified `ok`/`rejected`/`deferred`/`ambiguous`, never resent.
+    - Connection: https to api.github.com only, pinned `X-GitHub-Api-Version`, no env proxies or `.netrc`.
+  - `sink/render.py`: title, body, change comment and anchor text. Neutralises mentions, `#refs`, URLs, Markdown and HTML, and caps lengths. Strict marker grammar. Label catalogue with 14 `status:*` labels.
+  - `sync/index.py`:
+    - Valid markers are indexed under their NCT.
+    - `DUPLICATE_MARKER` and `MARKER_INVALID` block the NCT; the title `[NCT…]` is the fallback when a marker is damaged.
+    - `UNIDENTIFIABLE_ISSUE` goes to the exception report.
+  - `sync/planner.py`: a pure function that plans create, change, unchanged, blocked or regression for each study.
+  - `sync/executor.py`:
+    - Audit `started` before each write and an outcome after.
+    - Dry-run records `would-*`.
+    - An ambiguous create or comment is reconciled by reading back its `req` ID. A change is comment then PATCH, with patch-only if the comment already exists.
+    - Pacing 8 s, budget 400, circuit breaker min(5, 10%).
+  - `sync/setup.py`: `trialwatch setup` creates the label catalogue and the locked anchor issue. The anchor comment records the chain head after each apply run.
+  - `audittrail/writer.py`: append-only JSONL with allow-listed fields, fsync, and a hash chain continued across runs. Stops all writes if an append fails.
+  - `lock.py`: an exclusive run lock. A stale lock is reported, never broken.
+  - `report.py`: the per-run exception report.
+  - `config.py`: settings from env only, with the token redacted from repr. `--env-file` sets names only and never echoes values. Apply is refused on an unknown or dirty code version.
+  - `commands.py` and the CLI: `trialwatch setup [--apply]` and `trialwatch sync [--apply] [--only NCT…] [--env-file PATH]`. `--ai` is refused until Module 5.
+- `docs/issue-format.md` §9: record of the live verification on the private sandbox (setup, one issue created, rerun with zero writes, so URS-05 is shown live). Closes three [VERIFY] items, and records that GitHub shows the token owner as author. Ref: URS-05, URS-14.
+- `docs/issue-format.md`: issue structure, the seven decisions, exception codes, retry rules, assumptions and [VERIFY] items.
+- Tests: 47 new (`tests/test_sink_render.py`, `tests/test_sync_e2e.py`, and `tests/fake_github.py`, an in-memory GitHub). They cover dry-run with zero writes, create and anchor, the hash chain, idempotent rerun, change, patch-only recovery, date regression, an ambiguous create reconciled and an unconfirmed one not resent, rate-limit deferral, failed lookups blocking writes, the circuit breaker, damaged and duplicate markers, setup, the lock, `--only`, and the token never appearing in output, audit, reports or logs. Ref: TST-01, TST-03.
+
 - `src/trialwatch/source/ctgov.py`: the ClinicalTrials.gov API v2 client, GET only.
   - Timeouts: (5 s connect, 30 s read) on every call.
   - Retries: up to 3 attempts on connection errors, timeouts and HTTP 429/502/503/504. Waits are exponential backoff (2 s base, 50–100% jitter, 60 s cap) or the server's `Retry-After` (capped at 60 s). Other 4xx, 500 and TLS errors are never retried.
@@ -49,6 +75,28 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for re-review `docs/security-reviews/2026-11-29-feat-github-sink-2.md`:
+- F1: the index skips the anchor by its `anchor-root` marker only, never by label, so a study issue with the anchor label can't be duplicated. Ref: URS-04, RSK-01.
+- F2: a failed pending-file save raises `PendingCorrupt("PENDING_STATE_UNWRITABLE")`. The executor records the uncertain write (audit `unknown` + `WRITE_UNCERTAIN`) and then stops the run, and a failed save during reconcile stops the run before any write. Ref: URS-07, URS-10.
+- F3: pending entries need an int (not bool) timestamp between 0 and now + 60 s, and the file is capped at 1 MB. Otherwise `PENDING_STATE_CORRUPT`. Ref: URS-04.
+- F4: the `sink/github.py` docstring now lists a TLS error on writes as ambiguous, and marks the 503 + Retry-After rule [ASSUMPTION]. ADR-0001 D4 describes marker-based finding across all issues.
+- F5: `git status` runs with `-c core.fsmonitor=false --no-optional-locks`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=<devnull>`. Ref: RSK-14.
+- F6: the summary shows `env_file_ignored_lines` (a count only, never names).
+- F7: `find_anchor` searches all issues by marker (`ANCHOR_LABEL_MISSING` if the label is gone), so setup can't create a second anchor. Ref: URS-13.
+- 6 new tests. Ref: TST-01.
+
+Fixes for security review `docs/security-reviews/2026-11-29-feat-github-sink.md`:
+- F1: the index lists every issue (no label filter), so a tracked issue whose `trialwatch` label was removed is still found (`LABEL_REMOVED` reported; label re-added on the next change) instead of being duplicated. Ref: URS-04, RSK-01.
+- F2: `sync/pending.py` keeps uncertain creates in `state/pending-creates.json` and blocks that NCT until it appears in the index or 15 min pass (`PENDING_CREATE` / `PENDING_EXPIRED`). Dry-run never changes the file, and a corrupt file stops the run. Also fixed: the pending entry is saved before the circuit breaker can stop the run. Idempotency no longer depends on immediate read-after-write consistency. Ref: URS-04, URS-07, RSK-01, POL-VAL-001 §9.3.
+- F3: `--env-file` only sets `GITHUB_TOKEN`, `SANDBOX_REPO`, `TRIALWATCH_ACTOR` and `ANTHROPIC_API_KEY`. Other names (including `TRIALWATCH_CODE_VERSION` and `GIT_*`) are ignored and only counted. git runs with `GIT_*` removed. Ref: URS-15, RSK-14.
+- F4: new `docs/access-and-secrets.md`: owner, scope, expiry, rotation, leak response, the person-identity limitation and the anchor-edit risk. Ref: URS-14, RSK-03.
+- F5: the personal GitHub username is removed from `docs/issue-format.md`.
+- F6: `find_anchor` reports `ANCHOR_UNLOCKED`, and `setup --apply` re-locks an existing unlocked anchor. Ref: URS-13.
+- F7: a TLS error on a write is `ambiguous` (reconciled), not `deferred`. Ref: REL-03.
+- F8: NCT, date, number and version patterns use `[0-9]`, not `\d`, so non-ASCII digits can't pass. Ref: URS-02.
+- F9: an existing change comment counts only if both `fp` and `prev_fp` match the current transition. Ref: URS-06.
+- 9 new tests, and 1 updated (an uncertain create now blocks the NCT on the next run). Ref: TST-01.
+
 Fixes for third review `docs/security-reviews/2026-11-29-feat-source-client-3.md`:
 - F1: `record_sha256` uses `ensure_ascii=True`, so a lone-surrogate value in an invalid record is escaped instead of raising `UnicodeEncodeError` and stopping the fetch with exit 5. New test. Ref: URS-02, URS-10, REL-08.
 - F2: `_decode` treats `RecursionError` from deeply nested JSON as `SOURCE_NOT_JSON` (exit 2), not a crash (exit 5). New test. Ref: URS-03, REL-06.
@@ -88,6 +136,8 @@ Fixes for security review `docs/security-reviews/2026-11-29-chore-skeleton-and-c
 - F6: the injection test constant in `test_check_audit_summary.py` is marked as a deliberate test vector and built from fragments. Ref: POL-VAL-001 §8.4.
 
 ### Changed
+- `.gitignore` and the pre-commit file guard now also cover `reports/` (exception reports) and `dead-letter/`. Ref: URS-15, POL-VAL-001 §8.5.
+- `quarantine.validate_items` takes an optional callback, so each quarantined record also gets an audit entry. Ref: URS-12.
 - ADR-0001 D3 and §2b: the audit-trail package is renamed `audittrail`, because any folder named `audit/` is gitignored and blocked by the guards. `CLAUDE.md` adds the current state, set-up commands and the automatic checks. Ref: URS-12, POL-VAL-001 §8.5.
 - `docs/adr/0001-tech-choices.md`: adds §2b, a worked example following real study NCT06323876 (live values from 2026-11-29, real fingerprint and AI input hashes) through three runs: create with AI draft, unchanged, and a mock status change with a grounding failure. It shows validation, a dead-letter example, the audit entries before and after each write, the issue payload, the anchor, two failure variants, the audit summary, and a table of where each value ends up. Mock values are labelled. Ref: URS-04–07, URS-12, URS-16–19, RSK-01, RSK-04, RSK-05.
 - `docs/adr/0001-tech-choices.md`: D5 adds the `req` ID and read-to-settle after uncertain writes, plus write pacing and the write budget. D7 adds the `request_id` field. The D10 write and rate-limit rows are updated, and the §5 open items are closed or narrowed. Ref: URS-07, URS-08, RSK-01, RSK-12.

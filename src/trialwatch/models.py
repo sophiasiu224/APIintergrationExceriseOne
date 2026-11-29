@@ -25,7 +25,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-NCT_PATTERN = r"^NCT\d{8}$"
+NCT_PATTERN = r"^NCT[0-9]{8}$"  # ASCII digits only (F8)
 
 
 class OverallStatus(StrEnum):
@@ -53,7 +53,7 @@ class DateType(StrEnum):
 
 
 KNOWN_STUDY_TYPES = frozenset({"EXPANDED_ACCESS", "INTERVENTIONAL", "OBSERVATIONAL"})
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # ASCII digits only (F8)
 
 
 def _iso_date_text(value: Any) -> Any:
@@ -102,7 +102,7 @@ class Study(BaseModel):
     status: OverallStatus
     last_update: IsoDate
     last_update_type: OptionalDateType = None
-    status_verified: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}(-\d{2})?$")
+    status_verified: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{2}(-[0-9]{2})?$")
     study_type: str | None = None
     phases: Phases = ()
     sponsor: str | None = None

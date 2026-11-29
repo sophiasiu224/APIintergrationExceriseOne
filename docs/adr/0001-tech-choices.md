@@ -61,8 +61,11 @@ Exit codes are defined in D10.
 ### D4. The issue is the system of record
 - Each tracked issue body carries a hidden marker, for example:
   `<!-- trialwatch:v1 nct=NCT01234567 status=RECRUITING last_update=2026-01-02 fp=sha256:… -->`
-- `state/` holds only the lock and caches. Losing it cannot cause duplicates or reset history.
-- Issues are found by the `trialwatch` label plus the marker. Issues without both are ignored.
+- `state/` holds the run lock and `pending-creates.json`, a list of uncertain creates that are still settling (docs/issue-format.md §6). Losing it can't reset history. It could only allow a duplicate if a create was uncertain *and* the issue list still lagged on the next run, which is rare and reported.
+- Issues are found by the marker across **all** issues, with the `[NCT…]` title prefix as a
+  fallback. The `trialwatch` label is for people filtering, not for finding issues (security
+  reviews 2026-11-29, feat/github-sink F1 and re-review F1). The anchor issue is recognised
+  by its `anchor-root` marker only.
 - **Why:** a single source of truth that lives where the records are (RSK-01, RSK-09).
 
 ### D5. Write safety
