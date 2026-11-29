@@ -66,6 +66,27 @@ def _iso_date_text(value: Any) -> Any:
 
 IsoDate = Annotated[date, BeforeValidator(_iso_date_text)]
 
+# Phase values from GET /api/v2/studies/enums (checked 2026-11-29).
+KNOWN_PHASES = frozenset({"NA", "EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4"})
+UNRECOGNISED = "UNRECOGNISED"
+
+
+def _known_phases(value: Any) -> Any:
+    """Display-only field: an unknown or non-text value becomes a fixed token rather than
+    failing the record, so raw source text never reaches output (security review F1)."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("phases must be a list")
+    return tuple(v if isinstance(v, str) and v in KNOWN_PHASES else UNRECOGNISED for v in value)
+
+
+def _known_date_type(value: Any) -> Any:
+    """Display-only field: an unknown value is dropped instead of failing the record."""
+    return value if value in {t.value for t in DateType} else None
+
+
+Phases = Annotated[tuple[str, ...], BeforeValidator(_known_phases)]
+OptionalDateType = Annotated[DateType | None, BeforeValidator(_known_date_type)]
+
 
 class Study(BaseModel):
     """One validated study. Required fields drive the sync; the rest are display only."""
@@ -76,10 +97,10 @@ class Study(BaseModel):
     title: str = Field(min_length=1)
     status: OverallStatus
     last_update: IsoDate
-    last_update_type: DateType | None = None
+    last_update_type: OptionalDateType = None
     status_verified: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}(-\d{2})?$")
     study_type: str | None = None
-    phases: tuple[str, ...] = ()
+    phases: Phases = ()
     sponsor: str | None = None
     conditions: tuple[str, ...] = ()
     brief_summary: str | None = Field(default=None, repr=False)

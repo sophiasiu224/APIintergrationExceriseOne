@@ -49,6 +49,13 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for security review `docs/security-reviews/2026-11-29-feat-source-client.md`:
+- F1: source values that reach the fetch summary are now validated. Unknown `phases` items become `UNRECOGNISED`, and an unknown `lastUpdatePostDateStruct.type` is dropped instead of failing the record. `apiVersion` must match a version pattern. New tests. Ref: URS-02, SEC-05, CLAUDE.md "never echo input values".
+- F2: `Retry-After` seconds must be ASCII digits. Unusual values, such as a Unicode digit or a bad date, fall back to backoff instead of raising. Ref: URS-03, REL-02.
+- F3: the HTTP session sets `trust_env = False`, so it ignores proxy, CA-bundle and `.netrc` settings from the host. Ref: SEC-03.
+- F4: responses are streamed with a 10 MB size cap (checked on `Content-Length` and while reading) and a 90 s total deadline per request. An oversized body is an error; a missed deadline is retried like a timeout. A connection drop mid-body is retried. Ref: URS-03, REL-01.
+- F5: URS-09 and ADR-0001 D8 now record that the local, metadata-only dead-letter file is written in every mode (exempt from "nothing writes without `--apply`", per AUD-04). Ref: URS-09.
+
 Fixes for security review 3, `docs/security-reviews/2026-11-29-chore-skeleton-and-ci-3.md`:
 - F1: `scripts/run_pip_audit.py` starts pip-audit as `python -I -m pip_audit`. The parent's `-I` doesn't reach a child process, so without it a planted `pip_audit` module in the repo could run. Its docstring is corrected, and `tests/test_run_pip_audit.py` (3 tests) checks the command. Ref: URS-22, RSK-03.
 - F2: `setuptools==84.2.1` is added to `requirements-dev.in` and the recompiled hashed lock. CLAUDE.md's set-up now installs the package with `--no-build-isolation`, so the local build backend is hash-checked like CI's. Ref: URS-22, RSK-03.

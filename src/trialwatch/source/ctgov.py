@@ -12,7 +12,11 @@ Behaviour (api-client-standards rule IDs in brackets):
   error, never "no studies" [REL-05].
 - Responses are decoded as UTF-8 explicitly (a Windows default codec crashed on live data) and
   must be JSON objects [REL-06].
-- https only, host allowlist, redirects not followed [SEC-03, SEC-06].
+- https only, host allowlist, redirects not followed [SEC-03, SEC-06]. The session ignores
+  proxy, CA-bundle and .netrc settings from the environment (security review F3).
+- Each response is streamed with a size cap (MAX_RESPONSE_BYTES) and a total deadline per
+  request (REQUEST_DEADLINE), because the read timeout only limits each socket read (F4).
+  Too large is an error; past the deadline is retried like a timeout.
 - Only the fields TrialWatch uses are requested [SEC-08].
 - Logs carry the path, page number, status codes and exception type names only. Never URLs
   with query strings, bodies or headers [SEC-05].
@@ -59,6 +63,11 @@ PAGE_PAUSE = 1.0  # politeness between pages
 MAX_PAGES = 100  # 20,000 studies; IPF has 644, so hitting this means paging is broken
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+API_VERSION_RE = re.compile(r"^\d{1,4}(\.\d{1,4}){0,3}$")  # validated before output (F1)
+RETRY_AFTER_SECONDS_RE = re.compile(r"^[0-9]{1,9}$")  # ASCII digits only (F2)
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # a 200-study page is about 0.7 MB
+REQUEST_DEADLINE = 90.0  # seconds for one whole request, including the body
+CHUNK_SIZE = 64 * 1024
 
 # The 11 fields TrialWatch uses (docs/source-api-fields.md §2). An invalid name gives HTTP 400.
 FIELDS = (
@@ -102,6 +111,10 @@ class SourcePaginationError(SourceError):
     """Malformed or repeated page token, or page cap reached."""
 
 
+class _DeadlineExceeded(Exception):
+    """The whole request took longer than REQUEST_DEADLINE. Retried like a timeout."""
+
+
 @dataclass
 class FetchResult:
     items: list[tuple[int, int, Any]] = field(default_factory=list)  # (page, item, raw)
@@ -127,6 +140,7 @@ class CtGovClient:
         base_url: str = BASE_URL,
         sleep: Callable[[float], None] = time.sleep,
         rand: Callable[[], float] = random.random,
+        clock: Callable[[], float] = time.monotonic,
     ):
         parsed = urlparse(base_url)
         if parsed.scheme != "https":  # [SEC-03]
@@ -136,7 +150,9 @@ class CtGovClient:
         self.base = base_url.rstrip("/")
         self.sleep = sleep
         self.rand = rand
+        self.clock = clock
         self.session = session or requests.Session()
+        self.session.trust_env = False  # no env proxies, CA overrides or .netrc (F3)
         self.session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
 
     # ---- transport ----------------------------------------------------------------------
@@ -144,10 +160,20 @@ class CtGovClient:
         """GET base+path and return the JSON object, retrying only safe, transient failures."""
         last_status: int | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            started = self.clock()
             try:
                 resp = self.session.get(
-                    self.base + path, params=params, timeout=TIMEOUT, allow_redirects=False
+                    self.base + path,
+                    params=params,
+                    timeout=TIMEOUT,
+                    allow_redirects=False,
+                    stream=True,
                 )
+                try:
+                    status, headers = resp.status_code, resp.headers
+                    body = self._read_body(resp, started) if status == 200 else b""
+                finally:
+                    resp.close()
             except requests.exceptions.SSLError:
                 # A certificate problem won't fix itself in seconds. Fail, never downgrade.
                 raise SourceUnavailable("SOURCE_TLS_ERROR") from None
@@ -155,22 +181,22 @@ class CtGovClient:
                 requests.ConnectionError,
                 requests.Timeout,
                 requests.exceptions.ChunkedEncodingError,
+                _DeadlineExceeded,
             ) as exc:
-                # ConnectTimeout, ReadTimeout, refused/reset connections and a body cut off
-                # mid-transfer. All safe to retry because this is a GET.
+                # ConnectTimeout, ReadTimeout, refused/reset connections, a body cut off
+                # mid-transfer, or the total deadline. All safe to retry: this is a GET.
                 reason, wait = type(exc).__name__, self._backoff(attempt)
                 last_status = None
             except requests.RequestException as exc:
                 raise SourceUnavailable(f"SOURCE_REQUEST_{type(exc).__name__.upper()}") from None
             else:
-                status = resp.status_code
                 if status == 200:
-                    return self._decode(resp)
+                    return self._decode(body, headers)
                 if 300 <= status < 400:
                     raise SourceBadResponse("SOURCE_REDIRECT", status)  # [SEC-06]
                 if status in RETRY_STATUSES:
                     reason, last_status = f"http {status}", status
-                    wait = self._retry_after(resp)
+                    wait = self._retry_after(headers)
                     if wait is None:
                         wait = self._backoff(attempt)
                 elif 400 <= status < 500:
@@ -195,33 +221,49 @@ class CtGovClient:
         ceiling = min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempt - 1))
         return ceiling * (0.5 + 0.5 * self.rand())
 
+    def _read_body(self, resp: requests.Response, started: float) -> bytes:
+        """Read a streamed body within the size cap and the total deadline (F4)."""
+        declared = resp.headers.get("Content-Length", "")
+        if declared.isascii() and declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+            raise SourceBadResponse("SOURCE_RESPONSE_TOO_LARGE", resp.status_code)
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
+            size += len(chunk)
+            if size > MAX_RESPONSE_BYTES:
+                raise SourceBadResponse("SOURCE_RESPONSE_TOO_LARGE", resp.status_code)
+            if self.clock() - started > REQUEST_DEADLINE:
+                raise _DeadlineExceeded()
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     @staticmethod
-    def _retry_after(resp: requests.Response) -> float | None:
+    def _retry_after(headers) -> float | None:
         """Retry-After as seconds or an HTTP date, capped. None if absent or unreadable."""
-        value = resp.headers.get("Retry-After")
+        value = headers.get("Retry-After")
         if not value:
             return None
         value = value.strip()
-        if value.isdigit():
+        if RETRY_AFTER_SECONDS_RE.fullmatch(value):
             return min(float(value), RETRY_AFTER_CAP)
         try:
             when = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             return None
         if when.tzinfo is None:
             return None
         return max(0.0, min((when - datetime.now(UTC)).total_seconds(), RETRY_AFTER_CAP))
 
     @staticmethod
-    def _decode(resp: requests.Response) -> dict[str, Any]:
-        if "json" not in resp.headers.get("Content-Type", "").lower():
-            raise SourceBadResponse("SOURCE_NOT_JSON", resp.status_code)
+    def _decode(body: bytes, headers) -> dict[str, Any]:
+        if "json" not in headers.get("Content-Type", "").lower():
+            raise SourceBadResponse("SOURCE_NOT_JSON", 200)
         try:
-            data = json.loads(resp.content.decode("utf-8"))
+            data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise SourceBadResponse("SOURCE_NOT_JSON", resp.status_code) from None
+            raise SourceBadResponse("SOURCE_NOT_JSON", 200) from None
         if not isinstance(data, dict):
-            raise SourceBadResponse("SOURCE_BAD_SHAPE", resp.status_code)
+            raise SourceBadResponse("SOURCE_BAD_SHAPE", 200)
         return data
 
     # ---- endpoints ----------------------------------------------------------------------
@@ -229,7 +271,12 @@ class CtGovClient:
         """(apiVersion, dataTimestamp) from GET /version."""
         data = self.get_json("/version")
         api, ts = data.get("apiVersion"), data.get("dataTimestamp")
-        if not isinstance(api, str) or not isinstance(ts, str) or not TIMESTAMP_RE.match(ts):
+        if (
+            not isinstance(api, str)
+            or not API_VERSION_RE.fullmatch(api)
+            or not isinstance(ts, str)
+            or not TIMESTAMP_RE.fullmatch(ts)
+        ):
             raise SourceBadResponse("SOURCE_BAD_VERSION_SHAPE")
         return api, ts
 

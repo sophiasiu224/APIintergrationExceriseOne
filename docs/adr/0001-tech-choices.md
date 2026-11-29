@@ -135,6 +135,11 @@ Each quarantined record writes one JSONL line to `dead-letter/`:
 - **Gap:** a record without an NCT ID can only be located by page and item index. Those aren't
   stable across runs. This is accepted: it shows up as a quarantine count and a non-zero exit,
   and needs a manual look.
+- **Written in every mode, including dry-run and `trialwatch fetch`:** quarantining is a local,
+  metadata-only record of what failed. It isn't an external write, and it changes nothing a
+  later `--apply` run depends on. So it is exempt from the "nothing writes without `--apply`"
+  rule, in line with api-client-standards AUD-04, which allows the audit log and quarantine to
+  be written in dry-run. Recorded after security review 2026-11-29 (feat/source-client) F5.
 
 ### D9. How it runs: Docker Compose on the developer machine, Windows Task Scheduler
 - Multi-stage Dockerfile, pinned base image digest, non-root user, read-only root filesystem.

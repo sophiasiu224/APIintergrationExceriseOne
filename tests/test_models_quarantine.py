@@ -39,6 +39,20 @@ class TestParseStudy(unittest.TestCase):
         s = parse_study(study(designModule__phases=DELETE))
         self.assertEqual(s.phases, ())
 
+    def test_unknown_phase_values_become_a_fixed_token(self):
+        """Review F1: phases reach the summary, so unknown values never pass through."""
+        s = parse_study(study(designModule__phases=["PHASE2", "PHASE-MARKER", 7]))
+        self.assertEqual(s.phases, ("PHASE2", "UNRECOGNISED", "UNRECOGNISED"))
+
+    def test_phases_of_the_wrong_type_fail_the_record(self):
+        with self.assertRaises(RecordInvalid):
+            parse_study(study(designModule__phases="PHASE2"))
+
+    def test_unknown_date_type_is_dropped_not_fatal(self):
+        s = parse_study(study(statusModule__lastUpdatePostDateStruct__type="GUESSED"))
+        self.assertIsNone(s.last_update_type)
+        self.assertEqual(s.last_update.isoformat(), "2024-08-16")
+
     def test_unknown_study_type_is_kept_but_shown_as_unrecognised(self):
         s = parse_study(study(designModule__studyType="NEW_KIND"))
         self.assertEqual(s.study_type_display, "unrecognised")

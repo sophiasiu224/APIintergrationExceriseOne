@@ -20,6 +20,17 @@ class FakeResponse:
             self.content = raw
         else:
             self.content = json.dumps(body if body is not None else {}).encode("utf-8")
+        self.closed = False
+        self.chunk_error = None  # an exception to raise while streaming the body
+
+    def iter_content(self, chunk_size=1):
+        for start in range(0, len(self.content), chunk_size):
+            if self.chunk_error is not None:
+                raise self.chunk_error
+            yield self.content[start : start + chunk_size]
+
+    def close(self):
+        self.closed = True
 
 
 class FakeSession:
@@ -29,14 +40,16 @@ class FakeSession:
         self.script = list(script)
         self.calls = []
         self.headers = {}
+        self.trust_env = True
 
-    def get(self, url, params=None, timeout=None, allow_redirects=True):
+    def get(self, url, params=None, timeout=None, allow_redirects=True, stream=False):
         self.calls.append(
             {
                 "url": url,
                 "params": dict(params or {}),
                 "timeout": timeout,
                 "allow_redirects": allow_redirects,
+                "stream": stream,
             }
         )
         if not self.script:

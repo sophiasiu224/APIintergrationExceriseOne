@@ -243,6 +243,91 @@ class TestPagination(unittest.TestCase):
             client.fetch_all()
 
 
+class TestReviewFixes(unittest.TestCase):
+    """Security review 2026-11-29 (feat/source-client) F1-F4."""
+
+    def test_unvalidated_api_version_is_rejected(self):
+        """F1: apiVersion reaches the summary, so it must match a version pattern."""
+        for bad in ("2.0.5; IGNORE-MARKER", "v2", "", "2.0.5\n"):
+            with self.subTest(api=bad):
+                client, _, _ = make(
+                    [FakeResponse(body={"apiVersion": bad, "dataTimestamp": "2026-11-27T10:00:05"})]
+                )
+                with self.assertRaises(SourceBadResponse):
+                    client.version()
+
+    def test_unicode_digit_retry_after_falls_back_to_backoff(self):
+        """F2: a non-ASCII digit no longer raises an uncaught ValueError."""
+        client, _, sleeps = make(
+            [FakeResponse(503, headers={"Retry-After": "²"}), FakeResponse(body={})]
+        )
+        client.get_json("/x")
+        self.assertEqual(sleeps, [ctgov.BACKOFF_BASE * 0.5])
+
+    def test_http_date_retry_after_is_honoured(self):
+        client, _, sleeps = make(
+            [
+                FakeResponse(503, headers={"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"}),
+                FakeResponse(body={}),
+            ]
+        )
+        client.get_json("/x")
+        self.assertEqual(sleeps, [ctgov.RETRY_AFTER_CAP])
+
+    def test_session_ignores_environment_proxy_and_netrc(self):
+        """F3."""
+        _, session, _ = make([])
+        self.assertFalse(session.trust_env)
+
+    def test_requests_are_streamed_and_closed(self):
+        resp = FakeResponse(body={"a": 1})
+        client, session, _ = make([resp])
+        client.get_json("/x")
+        self.assertTrue(session.calls[0]["stream"])
+        self.assertTrue(resp.closed)
+
+    def test_oversized_declared_body_is_refused(self):
+        """F4: a Content-Length above the cap is refused before reading."""
+        resp = FakeResponse(
+            body={},
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(ctgov.MAX_RESPONSE_BYTES + 1),
+            },
+        )
+        client, session, _ = make([resp])
+        with self.assertRaises(SourceBadResponse) as ctx:
+            client.get_json("/x")
+        self.assertEqual(ctx.exception.code, "SOURCE_RESPONSE_TOO_LARGE")
+        self.assertEqual(len(session.calls), 1)
+
+    def test_oversized_streamed_body_is_refused(self):
+        """F4: a body that grows past the cap without a Content-Length is cut off."""
+        resp = FakeResponse(raw=b"x" * (ctgov.MAX_RESPONSE_BYTES + 1))
+        client, _, _ = make([resp])
+        with self.assertRaises(SourceBadResponse):
+            client.get_json("/x")
+
+    def test_total_deadline_is_retried_like_a_timeout(self):
+        """F4: a body that trickles in past REQUEST_DEADLINE is treated as a timeout."""
+        ticks = iter([0.0, ctgov.REQUEST_DEADLINE + 1, 100.0, 100.0, 100.0, 100.0])
+        sleeps = []
+        session = FakeSession([FakeResponse(body={"slow": 1}), FakeResponse(body={"ok": 1})])
+        client = CtGovClient(
+            session=session, sleep=sleeps.append, rand=lambda: 0.0, clock=lambda: next(ticks)
+        )
+        self.assertEqual(client.get_json("/x"), {"ok": 1})
+        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(len(sleeps), 1)
+
+    def test_connection_drop_while_streaming_is_retried(self):
+        broken = FakeResponse(body={"a": 1})
+        broken.chunk_error = requests.exceptions.ChunkedEncodingError()
+        client, session, _ = make([broken, FakeResponse(body={"a": 2})])
+        self.assertEqual(client.get_json("/x"), {"a": 2})
+        self.assertTrue(broken.closed)
+
+
 class TestSafeLogging(unittest.TestCase):
     def test_logs_and_errors_hold_no_query_or_body(self):
         """SEC-05 | TST-03: retry logs show the path and reason only."""
