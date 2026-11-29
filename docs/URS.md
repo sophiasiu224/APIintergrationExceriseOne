@@ -119,7 +119,10 @@ writes [ASSUMPTION: pause length is configurable, default to be set in the ADR].
 
 **URS-09 Dry-run by default** (Critical: access control)
 Without `--apply`, the system shall make no writes to the sandbox repo, state or anything else
-outside the audit log. It still reports what it would have done.
+outside the audit log and the local dead-letter quarantine. It still reports what it would
+have done. The dead-letter write is allowed in every mode because it is local and
+metadata-only, and changes nothing a later `--apply` run depends on (ADR-0001 D8;
+api-client-standards AUD-04).
 - *Acceptance:* a dry-run with mocked HTTP makes zero POST, PATCH or DELETE calls. Its audit
   entries have `dry_run = true`.
 

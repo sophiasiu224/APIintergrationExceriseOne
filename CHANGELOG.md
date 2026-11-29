@@ -5,6 +5,22 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Added
+- `src/trialwatch/source/ctgov.py`: the ClinicalTrials.gov API v2 client, GET only.
+  - Timeouts: (5 s connect, 30 s read) on every call.
+  - Retries: up to 3 attempts on connection errors, timeouts and HTTP 429/502/503/504. Waits are exponential backoff (2 s base, 50–100% jitter, 60 s cap) or the server's `Retry-After` (capped at 60 s). Other 4xx, 500 and TLS errors are never retried.
+  - Pagination: follows `nextPageToken` with a 1 s pause between pages. It fails closed on a missing `studies`/`totalCount`, a malformed or repeated token, or a 100-page cap.
+  - Completeness: checks the count against `totalCount`, and compares `dataTimestamp` before and after to catch a data refresh mid-run.
+  - Safety: https only, host allowlist, no redirects. Decodes UTF-8 explicitly. Requests the 11 used fields only.
+  - Ref: URS-01, URS-03, RSK-07, RSK-08, RSK-12, ADR-0001 D3 and D10, api-client-standards REL-01/02/05/06/07/10 and SEC-03/05/06/08.
+- `src/trialwatch/models.py`: typed pydantic `Study` model.
+  - Required fields: NCT ID, title, overall status and last-update date. If any is missing or invalid, the record fails with a fixed reason code, never a default.
+  - Validation: status is checked against the 14-value enum, and the date must be a `YYYY-MM-DD` string (numbers are rejected).
+  - Free text: AI-input text is excluded from `repr`.
+  - Ref: URS-02, RSK-07, RSK-09, REL-06.
+- `src/trialwatch/quarantine.py`: an append-only dead-letter writer holding metadata only (NCT ID or null, reason code, field path, error type, record hash, position). `validate_items` keeps one bad record from stopping the run and drops a second copy of the same NCT ID as `SOURCE_DUPLICATE`. Ref: URS-02, URS-10, ADR-0001 D8, REL-08.
+- `trialwatch fetch`: read-only command. It fetches, validates and quarantines, then prints a JSON summary (counts, IDs, enums, short fingerprints; no study text). Exit codes are 0/1/2/4/5 as in ADR-0001 D10. Verified live on 2026-11-29: 644/644 studies over 4 pages, 0 quarantined, exit 0. Ref: URS-01, URS-02, URS-10.
+- Runtime dependencies `requests==2.34.2` and `pydantic==2.14.4`, hash-pinned in `requirements.txt` (from `requirements.in`). Ref: ADR-0001 D2, SEC-08.
+- Tests: 46 new mocked-HTTP tests (`tests/test_ctgov_client.py`, `tests/test_models_quarantine.py`, `tests/test_cli_fetch.py`, helper `tests/fakes.py`), with no live calls. They cover timeouts, 429→success, Retry-After cap, no retry on 4xx/500/TLS, jitter bounds, UTF-8, fail-closed shapes, repeated token, page cap, count mismatch, mid-run refresh, quarantine content, duplicates and log redaction. Ref: TST-01, TST-03.
 - Empty project skeleton following ADR-0001 D3: `pyproject.toml` (Python 3.13, `trialwatch` command, no runtime dependencies yet), `src/trialwatch/` module stubs with URS/RSK docstrings and no logic, `prompts/README.md`, and a CLI that parses `--apply`/`--ai`, defaults to dry-run and touches nothing. `tests/test_skeleton.py` (5 tests) checks that every planned module imports, that dry-run is the default, that AI is off by default and that no network call is made. Ref: URS-09, URS-20, URS-22, RSK-02.
 - `.github/workflows/ci.yml`: automatic checks on every push and PR, with read-only permissions and actions pinned to commit SHAs. Jobs: ruff lint and format; all unittest suites; pip-audit on both requirements files; gitleaks over the full git history (checksum-verified binary); and a container build that is skipped until a Dockerfile exists. Ref: URS-15, URS-21, URS-22, RSK-03, RSK-14, POL-VAL-001 §11.
 - `.github/dependabot.yml`: weekly update PRs for pip and GitHub Actions. Ref: URS-22, RSK-03.
@@ -33,6 +49,24 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for third review `docs/security-reviews/2026-11-29-feat-source-client-3.md`:
+- F1: `record_sha256` uses `ensure_ascii=True`, so a lone-surrogate value in an invalid record is escaped instead of raising `UnicodeEncodeError` and stopping the fetch with exit 5. New test. Ref: URS-02, URS-10, REL-08.
+- F2: `_decode` treats `RecursionError` from deeply nested JSON as `SOURCE_NOT_JSON` (exit 2), not a crash (exit 5). New test. Ref: URS-03, REL-06.
+- Two leftover "total deadline" comments in `ctgov.py` now say "soft deadline".
+- These fixes were merged without a fourth security review, by the developer's decision. Neither changes the design (one argument and one added exception type).
+
+Fixes for re-review `docs/security-reviews/2026-11-29-feat-source-client-2.md`:
+- F1: the `lastUpdatePostDateStruct.type` validator checks for a string before the set lookup, so a list or dict there no longer raises an uncaught `TypeError` that stopped the whole fetch with exit 5. It is dropped like any unknown value. A new test sends 7 odd value types into all 12 mapped fields and checks that `parse_study` only ever returns or raises `RecordInvalid`. Ref: URS-02, URS-10, REL-08.
+- F2: the per-request deadline is documented honestly as soft. It is checked per chunk, and chunks are now 8 KiB instead of 64 KiB. A normal or stalled server is caught within about 120 s. A hostile byte-dripping server is bounded only by the scheduler's run-time limit, now recorded in ADR-0001 D9 as 2 hours [ASSUMPTION]. This corrects the earlier changelog line that called it a "total deadline". Ref: URS-03, REL-01.
+- The CLI "no study text" test now also covers phases, study type and an injected `apiVersion`. Ref: SEC-05.
+
+Fixes for security review `docs/security-reviews/2026-11-29-feat-source-client.md`:
+- F1: source values that reach the fetch summary are now validated. Unknown `phases` items become `UNRECOGNISED`, and an unknown `lastUpdatePostDateStruct.type` is dropped instead of failing the record. `apiVersion` must match a version pattern. New tests. Ref: URS-02, SEC-05, CLAUDE.md "never echo input values".
+- F2: `Retry-After` seconds must be ASCII digits. Unusual values, such as a Unicode digit or a bad date, fall back to backoff instead of raising. Ref: URS-03, REL-02.
+- F3: the HTTP session sets `trust_env = False`, so it ignores proxy, CA-bundle and `.netrc` settings from the host. Ref: SEC-03.
+- F4: responses are streamed with a 10 MB size cap (checked on `Content-Length` and while reading) and a 90 s total deadline per request. An oversized body is an error; a missed deadline is retried like a timeout. A connection drop mid-body is retried. Ref: URS-03, REL-01.
+- F5: URS-09 and ADR-0001 D8 now record that the local, metadata-only dead-letter file is written in every mode (exempt from "nothing writes without `--apply`", per AUD-04). Ref: URS-09.
+
 Fixes for security review 3, `docs/security-reviews/2026-11-29-chore-skeleton-and-ci-3.md`:
 - F1: `scripts/run_pip_audit.py` starts pip-audit as `python -I -m pip_audit`. The parent's `-I` doesn't reach a child process, so without it a planted `pip_audit` module in the repo could run. Its docstring is corrected, and `tests/test_run_pip_audit.py` (3 tests) checks the command. Ref: URS-22, RSK-03.
 - F2: `setuptools==84.2.1` is added to `requirements-dev.in` and the recompiled hashed lock. CLAUDE.md's set-up now installs the package with `--no-build-isolation`, so the local build backend is hash-checked like CI's. Ref: URS-22, RSK-03.

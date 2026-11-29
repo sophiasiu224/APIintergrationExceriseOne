@@ -8,9 +8,9 @@ name = "trialwatch"
 version = "0.0.0"
 description = "Sync ClinicalTrials.gov studies into GitHub Issues, safely and auditably (practice project)."
 requires-python = ">=3.13"
-# Runtime dependencies are pinned with hashes in requirements.txt and added with the module
-# that first needs them (ADR-0001 D2). None are needed yet.
-dependencies = []
+# Exact versions and hashes live in requirements.txt (compiled from requirements.in).
+# These ranges only describe compatibility. Ref: ADR-0001 D2.
+dependencies = ["requests>=2.34,<3", "pydantic>=2.14,<3"]
 
 [project.scripts]
 trialwatch = "trialwatch.cli:main"
