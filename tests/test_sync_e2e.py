@@ -62,6 +62,7 @@ class SyncCase(unittest.TestCase):
             audit=os.path.join(self.tmp, "audit"),
             reports=os.path.join(self.tmp, "reports"),
             dead_letter=os.path.join(self.tmp, "dead-letter"),
+            evidence=os.path.join(self.tmp, "evidence"),
         )
         self.gh = FakeGitHub()
         patcher = mock.patch.dict(os.environ, ENV, clear=False)

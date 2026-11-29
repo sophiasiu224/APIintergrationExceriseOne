@@ -1,4 +1,9 @@
-"""Validate a TrialWatch audit-summary JSON file against schema v1 (stdlib only).
+"""Validate a TrialWatch audit-summary JSON file against schema v2 (stdlib only).
+
+v2 (2026-11-29) adds anchors_verified (bool or null), anchors_checked, open_attempts,
+derived_run_outcomes, issues[{code, line}] and code_versions. code_version, first_ts and
+last_ts may be null (empty log). This checks the shape only: whether the content is clean
+is judged by the validation pack and QA.
 
 Usage:  python -I check_audit_summary.py <path-to-audit-summary.json>
 
@@ -12,20 +17,40 @@ import json
 import re
 import sys
 
-TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$")
+TS = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?Z$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-NCT = re.compile(r"^NCT\d{8}$")
+NCT = re.compile(r"^NCT[0-9]{8}$")
 OUTCOMES = {"success", "partial", "failed", "aborted"}
 ACTIONS = ("create", "comment", "unchanged", "quarantined", "error")
+ISSUE_CODES = {
+    "LINE_INVALID",
+    "CHAIN_BROKEN",
+    "EMPTY_LOG",
+    "OPEN_ATTEMPT",
+    "ORPHAN_OUTCOME",
+    "DUPLICATE_OUTCOME",
+    "RUN_UNFINISHED",
+    "ANCHOR_MISMATCH",
+    "ANCHOR_MISSING",
+    "ANCHOR_UNKNOWN_RUN",
+    "ANCHOR_ISSUE_MISSING",
+    "ANCHORS_UNREADABLE",
+}
 TOP = (
     "schema_version",
     "generated_at",
     "code_version",
+    "code_versions",
     "chain_verified",
     "chain_head_sha256",
     "entries",
+    "anchors_verified",
+    "anchors_checked",
+    "open_attempts",
+    "derived_run_outcomes",
+    "issues",
     "runs",
     "actions",
     "duplicate_creates",
@@ -60,13 +85,46 @@ def validate(doc):
         return ["$ not_object"]
     check_keys(doc, TOP, "$.", errors)
 
-    if "schema_version" in doc and doc["schema_version"] != "1":
+    if "schema_version" in doc and doc["schema_version"] != "2":
         errors.append("$.schema_version bad_value")
-    for key in ("generated_at", "first_ts", "last_ts"):
-        if key in doc and not is_str(doc[key], TS):
+    if "generated_at" in doc and not is_str(doc["generated_at"], TS):
+        errors.append("$.generated_at bad_timestamp")
+    for key in ("first_ts", "last_ts"):
+        if key in doc and doc[key] is not None and not is_str(doc[key], TS):
             errors.append(f"$.{key} bad_timestamp")
-    if "code_version" in doc and not is_str(doc["code_version"], SHA):
-        errors.append("$.code_version bad_sha")
+    if "code_version" in doc and doc["code_version"] is not None:
+        if not is_str(doc["code_version"], SHA):
+            errors.append("$.code_version bad_sha")
+    versions = doc.get("code_versions")
+    if "code_versions" in doc:
+        if not isinstance(versions, list) or len(versions) > MAX_ITEMS:
+            errors.append("$.code_versions not_array_or_too_long")
+        else:
+            for i, v in enumerate(versions):
+                if not is_str(v, SHA):
+                    errors.append(f"$.code_versions[{i}] bad_sha")
+    if "anchors_verified" in doc and doc["anchors_verified"] is not None:
+        if not isinstance(doc["anchors_verified"], bool):
+            errors.append("$.anchors_verified not_boolean_or_null")
+    for key in ("anchors_checked", "open_attempts", "derived_run_outcomes"):
+        if key in doc and not is_int(doc[key]):
+            errors.append(f"$.{key} not_non_negative_int")
+    found = doc.get("issues")
+    if "issues" in doc:
+        if not isinstance(found, list) or len(found) > MAX_ITEMS:
+            errors.append("$.issues not_array_or_too_long")
+        else:
+            for i, item in enumerate(found):
+                p = f"$.issues[{i}]."
+                if not isinstance(item, dict):
+                    errors.append(f"$.issues[{i}] not_object")
+                    continue
+                check_keys(item, ("code", "line"), p, errors)
+                if "code" in item and item["code"] not in ISSUE_CODES:
+                    errors.append(f"{p}code bad_enum")
+                line = item.get("line")
+                if "line" in item and line is not None and not (is_int(line) and line >= 1):
+                    errors.append(f"{p}line bad_line")
     if "chain_head_sha256" in doc and not is_str(doc["chain_head_sha256"], SHA256):
         errors.append("$.chain_head_sha256 bad_sha256")
     if "chain_verified" in doc and not isinstance(doc["chain_verified"], bool):

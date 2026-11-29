@@ -40,6 +40,10 @@ python -I -m unittest discover -s .claude/skills/validation-pack/scripts -p "tes
 python -I -m unittest .claude/hooks/test_block_audit_access.py        # single file (or module.Class.test_name)
 python -I .claude/skills/validation-pack/scripts/check_audit_summary.py evidence/audit-summary.json
 ```
+TrialWatch commands (all dry-run unless `--apply`; the operator runs anything that needs `.env`):
+`trialwatch fetch`, `trialwatch setup [--apply]`, `trialwatch sync [--apply] [--only NCT…]`,
+`trialwatch verify [--no-anchors]`, each with `--env-file .env`. `verify` is read-only and writes
+`evidence/audit-summary.json`; `sync --apply` runs it automatically at the end.
 Lint: `ruff check .` and `ruff format --check .`. A PostToolUse hook already runs
 `ruff check --fix .` after every Edit/Write. Library check: `python -I scripts/run_pip_audit.py`.
 Developer and CI tools are hash-pinned in `requirements-dev.txt` and `requirements-ci.txt`. Edit
@@ -59,12 +63,14 @@ pre-commit runs the fast checks on commit, and the tests plus pip-audit on push.
   `.env*`. `.claude/hooks/block_audit_access.py` (PreToolUse on Bash/PowerShell/Grep/Glob) blocks
   shell and search access. Don't work around either one. Audit evidence comes only from
   `evidence/audit-summary.json` after `check_audit_summary.py` has printed PASS.
-- **The audit-summary schema v1 is a contract** between the future sync engine's verifier and the
-  validation pack. It is defined in `check_audit_summary.py` and
-  `.claude/skills/validation-pack/references/audit-summary.schema.json`. The audit-log
-  design must produce it: allow-listed fields, enumerated actions
-  (`create|comment|unchanged|quarantined|error`), a hash chain, and a chain head recorded outside
-  the runtime. If you change the schema, update both files and the tests.
+- **The audit-summary schema v2 is a contract** between the verifier
+  (`src/trialwatch/audittrail/verify.py`, `trialwatch verify`) and the validation pack. It is
+  defined in `check_audit_summary.py` and
+  `.claude/skills/validation-pack/references/audit-summary.schema.json`. The verifier checks
+  allow-listed fields, enumerated actions (`create|comment|unchanged|quarantined|error`), the
+  hash chain, intent/outcome pairing, run completion and the anchor comments, and lists problems
+  as fixed codes. Counts cover apply runs only. If you change the schema, update both files and
+  the tests.
 - **Validators and hooks never echo input values.** They print only paths and fixed reason codes,
   as a prompt-injection control. Keep that property in any new tooling that reads external data.
 - **Validation pack** (`/validation-pack` skill, output in `docs/validation/`) ends only at

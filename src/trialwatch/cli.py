@@ -53,6 +53,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     fetch = sub.add_parser("fetch", help="read-only: fetch and validate studies, print a summary")
     fetch.add_argument("--dead-letter-dir", default="dead-letter", help="quarantine folder")
+    verify = sub.add_parser(
+        "verify", help="read-only: verify the trail and write evidence/audit-summary.json"
+    )
+    verify.add_argument("--env-file", help="read KEY=VALUE settings from this file first")
+    verify.add_argument(
+        "--no-anchors",
+        action="store_true",
+        help="offline: skip the anchor comparison (anchors_verified is null)",
+    )
     for name, help_text in (
         ("setup", "create the label catalogue and the locked audit-anchor issue"),
         ("sync", "sync studies into GitHub Issues"),
@@ -164,7 +173,7 @@ def _emit(summary: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command in ("fetch", "setup", "sync"):
+    if args.command in ("fetch", "setup", "sync", "verify"):
         configure_logging()
         from trialwatch import commands
 
@@ -172,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
             "fetch": run_fetch,
             "setup": commands.run_setup_command,
             "sync": commands.run_sync_command,
+            "verify": commands.run_verify_command,
         }[args.command]
         try:
             return handler(args)
