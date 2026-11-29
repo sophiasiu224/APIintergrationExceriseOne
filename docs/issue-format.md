@@ -94,15 +94,28 @@ The comment then has one line for each changed field, such as `**Status changed:
 
 **Audit trail:** every write gets a `started` entry with the payload hash before it is sent, and an outcome entry after, linked by `attempt_id`. Dry-run records `would-<op>`. Entries are hash-chained, and if an append fails all writes stop (exit 5).
 
-## 9. Assumptions and items to verify
+## 9. Live verification (2026-11-29, private sandbox `trialwatch-sandbox`, code `e7698218b4b9`)
+
+| Run | Result |
+|---|---|
+| `setup --apply` | 20 labels created (`201`), anchor issue #1 created (`201`) and locked (`204`). No exceptions |
+| `sync --apply --only NCT06323876` | 644/644 studies valid. 1 write: issue #2 created (`201`). Anchor comment posted on the locked #1 (`201`). Outcome `success` |
+| Same command again | Index found #2 by its marker. Plan `unchanged: 1`, `writes_attempted: 0`, and #2's `updated_at` didn't change. The only write was the anchor comment. **URS-05 shown live** |
+
+Settled by these runs: a sandbox-only token with Issues read/write can create labels, lock an issue, and comment on a locked issue. API version `2022-11-28` is accepted. A live `ConnectionError` on a GET was retried and recovered (dry run, 2026-11-29).
+
+**Known limitation:** GitHub shows the token's owner (`sophiasiu224`) as the author of every
+issue and comment. A fine-grained token acts as the person who created it. `svc-trialwatch` is
+the token's name and the `actor` in the audit trail, not a GitHub identity. A real service
+account needs a GitHub App or a dedicated bot account [ASSUMPTION: out of scope for the
+exercise; required before any regulated use].
+
+## 10. Assumptions and items to verify
 
 - [ASSUMPTION] No one edits issue bodies by hand (decision 1).
 - [ASSUMPTION] The `run` and `setup` audit actions are ignored by the schema v1 summary, which counts only `create`, `comment`, `unchanged`, `quarantined` and `error`.
 - [ASSUMPTION] `entries` in the anchor comment counts this run's entries; the chain head covers the whole log.
 - [ASSUMPTION] An NCT is blocked until a person fixes its issue. There's no automatic repair.
-- [VERIFY] GitHub REST API version `2022-11-28` is still accepted.
 - [VERIFY] Issue title limit is 256 characters.
-- [VERIFY] A fine-grained token with Issues read/write can create labels and lock issues.
-- [VERIFY] A locked issue still accepts comments from a collaborator with write access.
 - [VERIFY] A 403/429 rate-limit refusal creates nothing (docs/external-api-limits.md §2).
 - [VERIFY] `state=all` returns closed issues, and the list has no lag right after a create (§3 of the same doc).

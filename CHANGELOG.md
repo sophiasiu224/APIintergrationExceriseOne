@@ -27,6 +27,7 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
   - `report.py`: the per-run exception report.
   - `config.py`: settings from env only, with the token redacted from repr. `--env-file` sets names only and never echoes values. Apply is refused on an unknown or dirty code version.
   - `commands.py` and the CLI: `trialwatch setup [--apply]` and `trialwatch sync [--apply] [--only NCT…] [--env-file PATH]`. `--ai` is refused until Module 5.
+- `docs/issue-format.md` §9: record of the live verification on the private sandbox (setup, one issue created, rerun with zero writes, so URS-05 is shown live). Closes three [VERIFY] items, and records that GitHub shows the token owner as author. Ref: URS-05, URS-14.
 - `docs/issue-format.md`: issue structure, the seven decisions, exception codes, retry rules, assumptions and [VERIFY] items.
 - Tests: 47 new (`tests/test_sink_render.py`, `tests/test_sync_e2e.py`, and `tests/fake_github.py`, an in-memory GitHub). They cover dry-run with zero writes, create and anchor, the hash chain, idempotent rerun, change, patch-only recovery, date regression, an ambiguous create reconciled and an unconfirmed one not resent, rate-limit deferral, failed lookups blocking writes, the circuit breaker, damaged and duplicate markers, setup, the lock, `--only`, and the token never appearing in output, audit, reports or logs. Ref: TST-01, TST-03.
 
