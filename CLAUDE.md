@@ -39,7 +39,9 @@ python -I -m unittest .claude/hooks/test_block_audit_access.py        # single f
 python -I .claude/skills/validation-pack/scripts/check_audit_summary.py evidence/audit-summary.json
 ```
 Lint: `ruff check .` and `ruff format --check .`. A PostToolUse hook already runs
-`ruff check --fix .` after every Edit/Write. Library check: `pip-audit --strict -r requirements.txt -r requirements-dev.txt`.
+`ruff check --fix .` after every Edit/Write. Library check: `python -I scripts/run_pip_audit.py`.
+CI tools are hash-pinned in `requirements-ci.txt`. After changing `requirements-ci.in`, recompile
+with `uv pip compile --universal --python-version 3.13 --generate-hashes requirements-ci.in -o requirements-ci.txt`.
 
 Automatic checks: `.github/workflows/ci.yml` runs on every push and every PR to `main`. Its jobs
 are lint, test, deps (pip-audit), secrets (gitleaks over full history, checksum-pinned) and

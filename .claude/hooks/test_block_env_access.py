@@ -45,6 +45,15 @@ class BlockEnvAccessTests(unittest.TestCase):
         self.assertEqual(run({"pattern": "**/.env*"})[0], 2)
         self.assertEqual(run({"file_path": "C:/p/.env.example"})[0], 2)
 
+    def test_blocks_edit_and_write_file_paths(self):
+        """F1 (secrev 2026-11-29): Edit/Write of .env files is blocked, not only reads."""
+        for path in ("C:/p/.env", "C:\\p\\.env", ".env", "C:/p/.env.local", "./.env.example"):
+            self.assertEqual(run({"file_path": path, "content": "X=1"})[0], 2, path)
+
+    def test_allows_edit_of_lookalike_paths(self):
+        for path in ("C:/p/.venv/pyvenv.cfg", "C:/p/docs/env-notes.md", "C:/p/src/config.py"):
+            self.assertEqual(run({"file_path": path, "content": "x"})[0], 0, path)
+
     def test_allows_lookalikes(self):
         for cmd in (
             ".venv/Scripts/ruff check .",

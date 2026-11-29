@@ -42,6 +42,23 @@ class BlockAuditAccessTests(unittest.TestCase):
         self.assertEqual(run({"pattern": "x", "path": "audit/"}), 2)
         self.assertEqual(run({"pattern": "audit/**/*.jsonl"}), 2)
 
+    def test_blocks_edit_and_write_file_paths(self):
+        """F1 (secrev 2026-11-29): Edit/Write into audit/ is blocked, not only reads."""
+        for path in (
+            "C:/proj/audit/audit.jsonl",
+            "C:\\proj\\audit\\audit.jsonl",
+            "audit/audit.jsonl",
+            "./audit/new.jsonl",
+        ):
+            self.assertEqual(run({"file_path": path, "content": "x"}), 2, path)
+
+    def test_allows_edit_of_audittrail_package(self):
+        for path in (
+            "C:/proj/src/trialwatch/audittrail/writer.py",
+            "C:/proj/evidence/audit-summary.json",
+        ):
+            self.assertEqual(run({"file_path": path, "content": "x"}), 0, path)
+
     def test_allows_unrelated_and_lookalike_paths(self):
         for cmd in (
             "cat evidence/audit-summary.json",

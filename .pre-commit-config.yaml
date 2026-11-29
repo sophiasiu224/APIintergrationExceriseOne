@@ -1,11 +1,13 @@
 # Checks that run on every `git commit`. A failing check refuses the commit.
+default_stages: [pre-commit]
 # Ref: URS-15 (no secrets), URS-22 (controlled change), RSK-03, POL-VAL-001 §11.
-# Versions pinned 2026-11-29 to the latest releases. Keep ruff in step with requirements-dev.txt.
+# Hook repos are pinned to commit SHAs (tag in the comment), looked up 2026-11-29 (secrev F4).
+# Update with: pre-commit autoupdate --freeze. Keep ruff in step with requirements-dev.txt.
 minimum_pre_commit_version: "4.7.0"
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: detect-private-key
       - id: check-added-large-files
@@ -21,14 +23,14 @@ repos:
         args: ["--branch", "main"]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
     hooks:
       - id: ruff-check
         args: ["--fix"]
       - id: ruff-format
 
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
       - id: gitleaks
 
@@ -46,7 +48,7 @@ repos:
       - id: pip-audit
         name: Check libraries for known vulnerabilities
         language: system
-        entry: pip-audit --strict -r requirements.txt -r requirements-dev.txt
+        entry: python -I scripts/run_pip_audit.py
         pass_filenames: false
         always_run: true
         stages: [pre-push]

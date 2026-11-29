@@ -31,7 +31,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Install CI tools (hash-pinned)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
       - run: ruff check .
       - run: ruff format --check .
 
@@ -48,8 +49,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install runtime dependencies and the package
         run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
           python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
-          python -m pip install --disable-pip-version-check --no-deps -e .
+          # Build with the hash-pinned setuptools above, not a fresh unpinned download.
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
       - name: Application tests
         run: python -I -m unittest discover -s tests -v
       - name: Agent hook tests
@@ -68,9 +71,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - run: python -m pip install --disable-pip-version-check pip-audit==2.10.1
+      - name: Install CI tools (hash-pinned)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-ci.txt
+      # Two calls: pip-audit can't mix hashed and unhashed files in one resolve.
       - name: Audit runtime and developer requirements
         run: pip-audit --strict -r requirements.txt -r requirements-dev.txt
+      - name: Audit the hash-pinned CI tools
+        run: pip-audit --strict -r requirements-ci.txt
 
   secrets:
     name: Leaked secrets (gitleaks, full history)
