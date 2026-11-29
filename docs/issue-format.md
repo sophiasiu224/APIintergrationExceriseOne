@@ -56,6 +56,7 @@ The comment then has one line for each changed field, such as `**Status changed:
 
 ## 6. Index (reading issues back)
 
+- **The anchor issue** is recognised only by its `anchor-root` marker, never by label. It is found by marker across all issues, so a study issue wrongly labelled `trialwatch-anchor` is still indexed, and removing the anchor's label doesn't lead to a second anchor (re-review F1, F7).
 - **What is read:** `GET /issues?state=all`, **every issue, with no label filter**, all pages via `Link`, with pull requests excluded. A tracked issue is still found if someone removes its `trialwatch` label (security review F1). Closed issues are kept, and they get comments but are never reopened. The anchor issue is skipped.
 - **Valid marker without the `trialwatch` label:** still indexed, and `LABEL_REMOVED` is reported. The next change's PATCH re-adds the label.
 - **Valid study marker:** the issue is indexed under that NCT. If the title names a different NCT, both NCTs are blocked (`MARKER_INVALID`).
@@ -82,6 +83,9 @@ The comment then has one line for each changed field, such as `**Status changed:
 | `PENDING_CREATE` | An earlier uncertain create is still settling | continues; NCT blocked this run |
 | `PENDING_EXPIRED` | An uncertain create never appeared within 15 min | continues; may be created |
 | `ANCHOR_UNLOCKED` | The anchor issue isn't locked | reported; `setup --apply` re-locks it |
+| `ANCHOR_LABEL_MISSING` | The anchor (found by its marker) lost its label | reported |
+| `PENDING_STATE_CORRUPT` | `state/pending-creates.json` is unreadable, oversized or has a bad entry (including a bool or future timestamp) | stops before any write; exit 4 |
+| `PENDING_STATE_UNWRITABLE` | The pending file couldn't be saved | stops at once; the uncertain write is recorded first |
 | `DATE_REGRESSION` | The source's last-update date is older than the stored one | continues; no write |
 | `WRITE_REJECTED` | GitHub refused a write (4xx) | continues; counts toward the circuit breaker |
 | `WRITE_DEFERRED` | A write clearly wasn't processed (rate limit, connect timeout) | continues after the wait; retried next run |

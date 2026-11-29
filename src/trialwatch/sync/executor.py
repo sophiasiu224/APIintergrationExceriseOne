@@ -42,6 +42,7 @@ from trialwatch.sink.github import (
     Outcome,
     WriteResult,
 )
+from trialwatch.sync.pending import PendingCorrupt
 from trialwatch.sync.planner import BLOCKED, CHANGE, CREATE, REGRESSION, UNCHANGED, Action
 
 log = logging.getLogger(__name__)
@@ -237,8 +238,18 @@ class Executor:
                 self.stats.created_issues.append(number)
             else:
                 # Save first: _unknown may trip the circuit breaker and end the run (F2).
+                saved = True
                 if self.pending is not None:
-                    self.pending.add(s.nct_id, req)  # block next run until settled
+                    try:
+                        self.pending.add(s.nct_id, req)  # block next run until settled
+                    except PendingCorrupt:
+                        saved = False
+                if not saved:
+                    # Record the uncertain write, then stop: without the pending entry a later
+                    # run could duplicate this create (re-review F2).
+                    self.audit.append("create", "unknown", reason="WRITE_UNCERTAIN", **common)
+                    self.report.add("WRITE_UNCERTAIN", s.nct_id, None)
+                    raise StopRun("PENDING_STATE_UNWRITABLE")
                 self._unknown("create", common, s.nct_id, None)
 
     def _find_created(self, req: str) -> int | None:

@@ -63,7 +63,8 @@ def _prepare(args, summary) -> config.Settings | int:
     """Load settings and enforce the apply preconditions. Returns Settings or an exit code."""
     try:
         if getattr(args, "env_file", None):
-            config.load_env_file(args.env_file)
+            _set, ignored = config.load_env_file(args.env_file)
+            summary["env_file_ignored_lines"] = ignored
         settings = config.load_settings()
     except config.ConfigError as exc:
         summary.update(outcome="aborted", error=exc.code, variables=list(exc.names))
@@ -216,7 +217,13 @@ def _sync_locked(args, settings, run_id, started, summary, ctgov, gh_factory, pa
             summary.update(outcome="aborted", error=str(exc))
             _emit(summary)
             return EXIT_CONFIG
-        pending.reconcile(index, report, args.apply)
+        try:
+            pending.reconcile(index, report, args.apply)
+        except PendingCorrupt as exc:
+            audit.append("run", "error", op="sync-end", reason=str(exc))
+            summary.update(outcome="aborted", error=str(exc))
+            _emit(summary)
+            return EXIT_CONFIG
         # 3. plan and execute
         studies = checked.studies
         if args.only:

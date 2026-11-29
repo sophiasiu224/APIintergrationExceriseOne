@@ -30,6 +30,8 @@ from trialwatch.report import ExceptionReport
 from trialwatch.sync.index import Index
 
 SETTLE_SECONDS = 15 * 60  # [ASSUMPTION] the issue list catches up within 15 minutes
+MAX_FILE_BYTES = 1024 * 1024
+CLOCK_SKEW = 60  # a timestamp further in the future than this is invalid (re-review F3)
 _NCT = re.compile(r"^NCT[0-9]{8}$")
 _REQ = re.compile(r"^[0-9a-f]{32}$")
 
@@ -47,6 +49,8 @@ class PendingCreates:
 
     def _load(self) -> dict[str, dict]:
         try:
+            if os.path.getsize(self.path) > MAX_FILE_BYTES:
+                raise PendingCorrupt("PENDING_STATE_CORRUPT")
             with open(self.path, encoding="ascii") as fh:
                 data = json.load(fh)
         except FileNotFoundError:
@@ -61,18 +65,25 @@ class PendingCreates:
                 or not isinstance(entry, dict)
                 or not _REQ.fullmatch(str(entry.get("req", "")))
                 or not isinstance(entry.get("ts"), int)
+                or isinstance(entry.get("ts"), bool)
+                or not 0 < entry["ts"] <= self.now() + CLOCK_SKEW
             ):
                 raise PendingCorrupt("PENDING_STATE_CORRUPT")
         return data
 
     def _save(self) -> None:
-        os.makedirs(self.directory, exist_ok=True)
+        """Atomic rewrite. A failure raises PendingCorrupt("PENDING_STATE_UNWRITABLE"), so
+        callers can stop the run instead of crashing (re-review F2)."""
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="ascii") as fh:
-            json.dump(self.entries, fh, sort_keys=True)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.path)
+        try:
+            os.makedirs(self.directory, exist_ok=True)
+            with open(tmp, "w", encoding="ascii") as fh:
+                json.dump(self.entries, fh, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except OSError:
+            raise PendingCorrupt("PENDING_STATE_UNWRITABLE") from None
 
     def add(self, nct: str, req: str) -> None:
         self.entries[nct] = {"req": req, "ts": int(self.now())}

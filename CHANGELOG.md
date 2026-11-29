@@ -75,6 +75,16 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 - `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
 
 ### Security
+Fixes for re-review `docs/security-reviews/2026-11-29-feat-github-sink-2.md`:
+- F1: the index skips the anchor by its `anchor-root` marker only, never by label, so a study issue with the anchor label can't be duplicated. Ref: URS-04, RSK-01.
+- F2: a failed pending-file save raises `PendingCorrupt("PENDING_STATE_UNWRITABLE")`. The executor records the uncertain write (audit `unknown` + `WRITE_UNCERTAIN`) and then stops the run, and a failed save during reconcile stops the run before any write. Ref: URS-07, URS-10.
+- F3: pending entries need an int (not bool) timestamp between 0 and now + 60 s, and the file is capped at 1 MB. Otherwise `PENDING_STATE_CORRUPT`. Ref: URS-04.
+- F4: the `sink/github.py` docstring now lists a TLS error on writes as ambiguous, and marks the 503 + Retry-After rule [ASSUMPTION]. ADR-0001 D4 describes marker-based finding across all issues.
+- F5: `git status` runs with `-c core.fsmonitor=false --no-optional-locks`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=<devnull>`. Ref: RSK-14.
+- F6: the summary shows `env_file_ignored_lines` (a count only, never names).
+- F7: `find_anchor` searches all issues by marker (`ANCHOR_LABEL_MISSING` if the label is gone), so setup can't create a second anchor. Ref: URS-13.
+- 6 new tests. Ref: TST-01.
+
 Fixes for security review `docs/security-reviews/2026-11-29-feat-github-sink.md`:
 - F1: the index lists every issue (no label filter), so a tracked issue whose `trialwatch` label was removed is still found (`LABEL_REMOVED` reported; label re-added on the next change) instead of being duplicated. Ref: URS-04, RSK-01.
 - F2: `sync/pending.py` keeps uncertain creates in `state/pending-creates.json` and blocks that NCT until it appears in the index or 15 min pass (`PENDING_CREATE` / `PENDING_EXPIRED`). Dry-run never changes the file, and a corrupt file stops the run. Also fixed: the pending entry is saved before the circuit breaker can stop the run. Idempotency no longer depends on immediate read-after-write consistency. Ref: URS-04, URS-07, RSK-01, POL-VAL-001 §9.3.

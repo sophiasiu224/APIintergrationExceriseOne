@@ -16,9 +16,11 @@ Writes (POST/PATCH/PUT) [REL-02/03, AUD-04, CLAUDE.md "never auto-retry non-idem
 - Refused unless the client was built with apply=True (the single write gate, RSK-02).
 - Sent exactly once. The result is classified, never retried here:
   OK (2xx with the expected id), REJECTED (4xx: the target refused; nothing written),
-  DEFERRED (clearly not processed: connect timeout, TLS failure, 429/403 rate limit, 503 with
-  retry-after; safe for a later run), AMBIGUOUS (may have been applied: read timeout, reset,
-  500/502/504, 2xx without an id). The executor reconciles AMBIGUOUS by reading (REL-03).
+  DEFERRED (clearly not processed: connect timeout, 429/403 rate limit, 503 with retry-after
+  [ASSUMPTION: GitHub's 503 + Retry-After means the request wasn't processed, per
+  api-client-standards REL-02; not stated in GitHub's docs]; safe for a later run),
+  AMBIGUOUS (may have been applied: read timeout, reset, TLS error, 500/502/504, 2xx
+  without an id). The executor reconciles AMBIGUOUS by reading (REL-03).
 
 Safety: https only, api.github.com only, no redirects, no env proxies or .netrc, pinned API
 version header, token only in the Authorization header. Logs hold method, path, status and

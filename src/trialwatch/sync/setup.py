@@ -37,12 +37,14 @@ class SetupResult:
 
 
 def find_anchor(gh: GitHubClient, report: ExceptionReport) -> tuple[int | None, bool]:
-    """(anchor issue number or None, locked). More than one → DUPLICATE_ANCHOR, use the
-    oldest. An unlocked anchor → ANCHOR_UNLOCKED (security review F6)."""
+    """(anchor issue number or None, locked). Found by its `kind=anchor-root` marker across
+    all issues, so removing its label can't make setup create a second anchor (re-review F7).
+    More than one → DUPLICATE_ANCHOR, use the oldest. Unlocked → ANCHOR_UNLOCKED (F6).
+    Missing label → ANCHOR_LABEL_MISSING."""
     found = sorted(
         (
             i
-            for i in gh.list_issues(render.LABEL_ANCHOR)
+            for i in gh.list_issues()
             if (m := render.parse_marker(i.body)) and m["kind"] == "anchor-root"
         ),
         key=lambda i: i.number,
@@ -51,6 +53,8 @@ def find_anchor(gh: GitHubClient, report: ExceptionReport) -> tuple[int | None, 
         report.add("DUPLICATE_ANCHOR", None, found[-1].number)
     if not found:
         return None, False
+    if render.LABEL_ANCHOR not in found[0].labels:
+        report.add("ANCHOR_LABEL_MISSING", None, found[0].number)
     if not found[0].locked:
         report.add("ANCHOR_UNLOCKED", None, found[0].number)
     return found[0].number, found[0].locked

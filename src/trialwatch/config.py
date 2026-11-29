@@ -95,6 +95,9 @@ def code_version() -> tuple[str, bool]:
     if not git or os.path.dirname(os.path.realpath(git)) == os.path.realpath(os.getcwd()):
         return UNKNOWN, False
     clean_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    # Ignore system and user git config (re-review F5). Repo-local helpers that `status`
+    # could run (fsmonitor) are switched off with -c below.
+    clean_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     try:
         sha = subprocess.run(  # noqa: S603 - fixed argv, no shell
             [git, "rev-parse", "--short=12", "HEAD"],
@@ -105,7 +108,15 @@ def code_version() -> tuple[str, bool]:
             check=False,
         )
         dirty = subprocess.run(  # noqa: S603
-            [git, "status", "--porcelain", "--untracked-files=no"],
+            [
+                git,
+                "-c",
+                "core.fsmonitor=false",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ],
             capture_output=True,
             env=clean_env,
             text=True,

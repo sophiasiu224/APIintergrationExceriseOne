@@ -3,7 +3,8 @@
 Every issue is listed (open and closed, no label filter), so a tracked issue is still found
 after someone removes its `trialwatch` label (security review 2026-11-29 feat/github-sink, F1).
 Rules (docs/issue-format.md §6):
-- The anchor issue (`kind=anchor-root` marker or `trialwatch-anchor` label) is skipped.
+- The anchor issue is skipped only by its `kind=anchor-root` marker, never by label. A study
+  issue that wrongly carries the `trialwatch-anchor` label is still indexed (re-review F1).
 - A valid `kind=study` marker indexes the issue under its NCT. If the `trialwatch` label is
   missing, it's still indexed and LABEL_REMOVED is reported. The next change re-adds the label.
   If the `[NCT…]` title prefix names a different NCT, both NCTs are blocked (MARKER_INVALID).
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 
 from trialwatch.report import ExceptionReport
 from trialwatch.sink.github import IssueRef
-from trialwatch.sink.render import LABEL_ANCHOR, LABEL_TRACKED, parse_marker
+from trialwatch.sink.render import LABEL_TRACKED, parse_marker
 
 _TITLE_NCT = re.compile(r"^\[(NCT[0-9]{8})\]")
 
@@ -54,7 +55,7 @@ def build_index(issues: list[IssueRef], report: ExceptionReport) -> Index:
     groups: dict[str, list[Tracked]] = defaultdict(list)
     for issue in issues:
         marker = parse_marker(issue.body)
-        if LABEL_ANCHOR in issue.labels or (marker and marker["kind"].startswith("anchor")):
+        if marker and marker["kind"].startswith("anchor"):
             continue
         from_title = title_nct(issue.title)
         labelled = LABEL_TRACKED in issue.labels

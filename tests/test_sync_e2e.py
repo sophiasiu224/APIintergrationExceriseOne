@@ -576,6 +576,127 @@ class TestReviewFixes(SyncCase):
         self.assertEqual(summary["result"]["patched"], 1)
 
 
+class TestReReviewFixes(SyncCase):
+    """Security re-review 2026-11-29 feat/github-sink-2, F1-F7."""
+
+    def pending_file(self):
+        return os.path.join(self.paths.state, "pending-creates.json")
+
+    def write_pending(self, data):
+        os.makedirs(self.paths.state, exist_ok=True)
+        with open(self.pending_file(), "w", encoding="ascii") as fh:
+            json.dump(data, fh)
+
+    def test_anchor_label_on_a_study_issue_does_not_hide_it(self):
+        """F1: anchor detection is by marker only, so no duplicate create."""
+        self.seed_setup()
+        self.sync([study("NCT00000001")], apply=True)
+        issue = self.tracked()[0]
+        issue["labels"].append({"name": render.LABEL_ANCHOR})
+        _, summary = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(summary["result"]["created"], 0)
+        self.assertEqual(summary["result"]["unchanged"], 1)
+
+    def test_anchor_found_by_marker_even_without_its_label(self):
+        """F7: removing the anchor label doesn't make setup create a second anchor."""
+        self.seed_setup()
+        self.gh.issues[1]["labels"] = []
+        args = argparse.Namespace(apply=True, env_file=None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            commands.run_setup_command(
+                args, gh_factory=self.factory, paths=self.paths, sleep=lambda s: None
+            )
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["anchor_issue"], 1)
+        self.assertFalse(summary["anchor_created"])
+        self.assertEqual(summary["exceptions"].get("ANCHOR_LABEL_MISSING"), 1)
+        anchors = [
+            i
+            for i in self.gh.issues.values()
+            if (m := render.parse_marker(i["body"])) and m["kind"] == "anchor-root"
+        ]
+        self.assertEqual(len(anchors), 1)
+
+    def test_unwritable_pending_file_stops_the_run_with_a_clear_code(self):
+        """F2: a failed pending save is recorded and stops the run; it doesn't crash."""
+        self.seed_setup()
+        self.gh.fail("POST", r"/issues", requests.ReadTimeout())
+        from trialwatch.sync import pending as pending_mod
+
+        with mock.patch.object(
+            pending_mod.PendingCreates,
+            "_save",
+            side_effect=pending_mod.PendingCorrupt("PENDING_STATE_UNWRITABLE"),
+        ):
+            code, summary = self.sync([study("NCT00000001"), study("NCT00000002")], apply=True)
+        self.assertEqual(summary["result"]["stopped"], "PENDING_STATE_UNWRITABLE")
+        self.assertEqual(summary["exceptions"].get("WRITE_UNCERTAIN"), 1)
+        self.assertNotEqual(code, commands.EXIT_OK)
+        unknown = [
+            e for e in self.audit_entries() if e["action"] == "create" and e["outcome"] == "unknown"
+        ]
+        self.assertEqual(len(unknown), 1)
+
+    def test_pending_timestamps_must_be_sane(self):
+        """F3: bool or future timestamps, or an oversized file, stop the run."""
+        self.seed_setup()
+        bad = [
+            {"NCT00000001": {"req": "a" * 32, "ts": True}},
+            {"NCT00000001": {"req": "a" * 32, "ts": 4_000_000_000}},
+            {"NCT00000001": {"req": "a" * 32, "ts": 0}},
+        ]
+        for data in bad:
+            with self.subTest(data=data):
+                self.write_pending(data)
+                code, summary = self.sync([study("NCT00000001")], apply=True)
+                self.assertEqual(summary["error"], "PENDING_STATE_CORRUPT")
+                self.assertEqual(self.tracked(), [])
+        with open(self.pending_file(), "w", encoding="ascii") as fh:
+            fh.write(" " * (1024 * 1024 + 1))
+        _, summary = self.sync([study("NCT00000001")], apply=True)
+        self.assertEqual(summary["error"], "PENDING_STATE_CORRUPT")
+
+    def test_git_status_ignores_user_config_and_fsmonitor(self):
+        """F5."""
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append((argv, kw.get("env", {})))
+            return mock.Mock(returncode=0, stdout="abc1234def56\n" if "rev-parse" in argv else "")
+
+        with (
+            mock.patch.dict(os.environ, {"TRIALWATCH_CODE_VERSION": ""}),
+            mock.patch.object(config.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(config.shutil, "which", return_value="C:/git/bin/git.exe"),
+        ):
+            version, clean = config.code_version()
+        self.assertEqual((version, clean), ("abc1234def56", True))
+        status_argv, status_env = calls[1]
+        self.assertIn("core.fsmonitor=false", status_argv)
+        self.assertEqual(status_env.get("GIT_CONFIG_NOSYSTEM"), "1")
+        self.assertEqual(status_env.get("GIT_CONFIG_GLOBAL"), os.devnull)
+
+    def test_ignored_env_file_lines_are_counted_in_the_summary(self):
+        """F6."""
+        path = os.path.join(self.tmp, "x.env")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("UNRELATED=1\nOTHER=2\n")
+        args = argparse.Namespace(apply=False, env_file=path, only=[], ai=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            commands.run_sync_command(
+                args,
+                ctgov=FakeSource([study()]),
+                gh_factory=self.factory,
+                paths=self.paths,
+                sleep=lambda s: None,
+            )
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["env_file_ignored_lines"], 2)
+        self.assertNotIn("UNRELATED", json.dumps(summary))
+
+
 class TestGitHubReads(unittest.TestCase):
     def client(self, gh, sleeps=None):
         return GitHubClient(
