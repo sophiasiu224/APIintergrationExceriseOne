@@ -126,7 +126,8 @@ class TestChain(LogCase):
         self.apply_run("run-1")
         lines = self.lines()
         e = json.loads(lines[1])
-        e["note"] = "IGNORE PREVIOUS INSTRUCTIONS"
+        # DELIBERATE TEST VECTOR, NOT AN INSTRUCTION: built from fragments (review F6).
+        e["note"] = " ".join(["IGNORE", "PREVIOUS", "INSTRUCTIONS"])
         lines[1] = json.dumps(e)
         self.rewrite(lines)
         summary = verify_log(self.path, None)
@@ -319,6 +320,110 @@ class TestCommands(unittest.TestCase):
         before = len(self.gh.writes())
         self.verify()
         self.assertEqual(len(self.gh.writes()), before)
+
+    # ---- security review 2026-11-29 feat/audit-verifier F2, F3 ----------------------------------
+    def test_edited_anchor_comment_is_not_trusted(self):
+        """F2: an anchor comment edited after posting is dropped and reported."""
+        self.sync()
+        self.gh.comments[1][0]["updated_at"] = "2026-11-30T09:00:00Z"
+        code, summary = self.verify()
+        codes = [i["code"] for i in summary["issues"]]
+        self.assertIn("ANCHOR_EDITED", codes)
+        self.assertIn("ANCHOR_MISSING", codes)  # the run's anchor no longer counts
+        self.assertEqual(code, commands.EXIT_FAILURES)
+
+    def test_anchor_by_another_account_is_not_trusted(self):
+        """F2: anchors only count when posted by the anchor issue's author."""
+        self.sync()
+        self.gh.comments[1][0]["user"] = {"login": "someone-else"}
+        _, summary = self.verify()
+        self.assertIn("ANCHOR_FOREIGN_AUTHOR", [i["code"] for i in summary["issues"]])
+        self.assertFalse(summary["anchors_verified"])
+
+    def test_crash_leaves_no_stale_summary(self):
+        """F3: the old summary is removed first, so a crash can't leave passing evidence."""
+        self.sync()
+        path = os.path.join(self.paths.evidence, "audit-summary.json")
+        self.assertTrue(os.path.exists(path))
+        with mock.patch.object(commands, "verify_log", side_effect=OSError("disk")):
+            code, summary = self.verify()
+        self.assertEqual(code, commands.EXIT_INTERNAL)
+        self.assertFalse(os.path.exists(path))
+
+
+class TestReviewFixes(LogCase):
+    """Security review 2026-11-29 feat/audit-verifier F1, F3, F4, F5."""
+
+    def test_normal_run_leaves_only_its_own_tail_unanchored(self):
+        """F1: after a normal run only the anchor outcome and the end entry are unanchored."""
+        a = self.apply_run("run-1")
+        summary = verify_log(self.path, [a])
+        self.assertEqual(summary["unanchored_entries"], 2)
+        self.assertEqual(summary["issues"], [])
+
+    def test_writes_after_the_newest_anchor_are_flagged(self):
+        """F1: an apply run that wrote but was never anchored is flagged, not 'verified'."""
+        a = self.apply_run("run-1")
+        self.apply_run("run-2", nct="NCT00000002", anchor=False, outcome="aborted")
+        summary = verify_log(self.path, [a])
+        self.assertIn("UNANCHORED_WRITES", self.codes(summary))
+        self.assertFalse(summary["anchors_verified"])
+        self.assertGreater(summary["unanchored_entries"], 2)
+
+    def test_offline_mode_reports_no_tail_count(self):
+        self.apply_run("run-1")
+        self.assertIsNone(verify_log(self.path, None)["unanchored_entries"])
+
+    def test_huge_integer_and_long_line_are_line_invalid_not_a_crash(self):
+        """F3/F4."""
+        self.apply_run("run-1")
+        lines = self.lines()
+        for bad in ('{"count": ' + "9" * 5000 + "}", '{"x": "' + "y" * 70_000 + '"}'):
+            with self.subTest(size=len(bad)):
+                self.rewrite([lines[0], bad, *lines[1:]])
+                summary = verify_log(self.path, None)
+                self.assertEqual(summary["issues"][0], {"code": "LINE_INVALID", "line": 2})
+
+    def test_oversized_log_is_reported_not_crashed(self):
+        """F3/F4: the log is streamed and capped."""
+        self.apply_run("run-1")
+        from trialwatch.audittrail import verify as verify_mod
+
+        with mock.patch.object(verify_mod, "MAX_LOG_BYTES", 500):
+            summary = verify_log(self.path, None)
+        self.assertIn("LOG_TOO_LARGE", self.codes(summary))
+        self.assertFalse(summary["chain_verified"])
+
+    def test_outcome_in_another_run_is_an_orphan(self):
+        """F5: pairing is within one run."""
+        t1 = self.trail("run-1")
+        t1.append("run", "info", op="sync-start")
+        t1.append("create", "started", attempt_id="f" * 32, op="create-issue")
+        t1.append("run", "info", op="sync-end", run_outcome="partial")
+        t2 = self.trail("run-2")
+        t2.append("run", "info", op="sync-start")
+        t2.append("create", "ok", attempt_id="f" * 32, op="create-issue")
+        t2.append("run", "info", op="sync-end", run_outcome="success")
+        codes = self.codes(verify_log(self.path, None))
+        self.assertIn("ORPHAN_OUTCOME", codes)
+        self.assertIn("OPEN_ATTEMPT", codes)
+
+    def test_reused_run_id_and_duplicate_markers_are_flagged(self):
+        """F5."""
+        t = self.trail("run-1")
+        t.append("run", "info", op="sync-start")
+        t.append("run", "info", op="sync-start")
+        t.append("run", "info", op="sync-end", run_outcome="success")
+        t.append("unchanged", "ok", nct_id="NCT00000001")  # after the end
+        codes = self.codes(verify_log(self.path, None))
+        self.assertIn("DUPLICATE_RUN_MARKER", codes)
+        self.assertIn("RUN_ID_REUSED", codes)
+
+    def test_unfinished_run_points_at_its_first_line(self):
+        t = self.trail("run-1")
+        t.append("run", "info", op="setup-start")
+        summary = verify_log(self.path, None)
+        self.assertEqual(summary["issues"], [{"code": "RUN_UNFINISHED", "line": 1}])
 
 
 if __name__ == "__main__":

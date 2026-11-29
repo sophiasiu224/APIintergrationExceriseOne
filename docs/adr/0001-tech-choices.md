@@ -126,6 +126,13 @@ Exit codes are defined in D10.
   - **When it runs:** automatically at the end of every `sync --apply` (option B), and on
     demand by the operator with `--env-file` (option A).
   - **Offline:** `--no-anchors` gives `anchors_verified: null`, never a pass.
+  - **Hardening:**
+    - The old summary is deleted first, so a crash leaves no stale evidence.
+    - The log is streamed with size caps.
+    - Pairing is within each run.
+    - Anchors count only if posted by the anchor issue's author and never edited.
+    - Entries after the newest anchor are reported (`unanchored_entries`), and any apply
+      write among them is `UNANCHORED_WRITES`.
   - **Exit codes:** 0 clean, 1 problems (a QA escalation, POL-VAL-001 §8.4).
   - **Before use:** `check_audit_summary.py` must print PASS before the validation pack uses
     the summary.

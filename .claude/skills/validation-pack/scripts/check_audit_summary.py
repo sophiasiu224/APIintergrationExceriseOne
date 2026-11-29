@@ -37,6 +37,12 @@ ISSUE_CODES = {
     "ANCHOR_UNKNOWN_RUN",
     "ANCHOR_ISSUE_MISSING",
     "ANCHORS_UNREADABLE",
+    "LOG_TOO_LARGE",
+    "RUN_ID_REUSED",
+    "DUPLICATE_RUN_MARKER",
+    "UNANCHORED_WRITES",
+    "ANCHOR_FOREIGN_AUTHOR",
+    "ANCHOR_EDITED",
 }
 TOP = (
     "schema_version",
@@ -48,6 +54,7 @@ TOP = (
     "entries",
     "anchors_verified",
     "anchors_checked",
+    "unanchored_entries",
     "open_attempts",
     "derived_run_outcomes",
     "issues",
@@ -106,6 +113,9 @@ def validate(doc):
     if "anchors_verified" in doc and doc["anchors_verified"] is not None:
         if not isinstance(doc["anchors_verified"], bool):
             errors.append("$.anchors_verified not_boolean_or_null")
+    if "unanchored_entries" in doc and doc["unanchored_entries"] is not None:
+        if not is_int(doc["unanchored_entries"]):
+            errors.append("$.unanchored_entries not_non_negative_int_or_null")
     for key in ("anchors_checked", "open_attempts", "derived_run_outcomes"):
         if key in doc and not is_int(doc[key]):
             errors.append(f"$.{key} not_non_negative_int")

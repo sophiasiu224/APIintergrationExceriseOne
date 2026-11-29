@@ -360,7 +360,17 @@ def _safe_end(audit: AuditTrail, code: str, op: str = "sync-end") -> None:
 
 def _verify(paths: Paths, gh: GitHubClient | None, report: ExceptionReport) -> dict:
     """Verify the trail; with a client, also compare the anchors. Writes the evidence
-    summary and returns it with its path under "file"."""
+    summary and returns it with its path under "file".
+
+    Any previous summary is removed first, so a crash can never leave stale evidence that
+    still passes the checker (re-review F3). Anchor comments only count if they were
+    written by the anchor issue's author and never edited (F2). Untrusted ones are
+    dropped and reported as ANCHOR_FOREIGN_AUTHOR or ANCHOR_EDITED. Residual risk: the
+    same token could still forge both trail and anchors (docs/access-and-secrets.md §2).
+    """
+    path = os.path.join(paths.evidence, "audit-summary.json")
+    if os.path.exists(path):
+        os.remove(path)
     anchors = None
     extra: list[dict] = []
     if gh is not None:
@@ -370,7 +380,18 @@ def _verify(paths: Paths, gh: GitHubClient | None, report: ExceptionReport) -> d
                 extra.append({"code": "ANCHOR_ISSUE_MISSING", "line": None})
                 anchors = []
             else:
-                anchors = anchors_from_comments([c.body for c in gh.list_comments(number)])
+                owner = gh.get_issue(number).author
+                trusted = []
+                for c in gh.list_comments(number):
+                    if not anchors_from_comments([c.body]):
+                        continue  # not an anchor comment
+                    if owner is None or c.author != owner:
+                        extra.append({"code": "ANCHOR_FOREIGN_AUTHOR", "line": None})
+                    elif not c.created_at or c.updated_at != c.created_at:
+                        extra.append({"code": "ANCHOR_EDITED", "line": None})
+                    else:
+                        trusted.append(c.body)
+                anchors = anchors_from_comments(trusted)
         except GitHubError:
             extra.append({"code": "ANCHORS_UNREADABLE", "line": None})
             anchors = None
@@ -378,7 +399,6 @@ def _verify(paths: Paths, gh: GitHubClient | None, report: ExceptionReport) -> d
     if extra:
         summary["issues"] = (extra + summary["issues"])[:1000]
         summary["anchors_verified"] = False
-    path = os.path.join(paths.evidence, "audit-summary.json")
     write_summary(summary, path)
     return {**summary, "file": path}
 

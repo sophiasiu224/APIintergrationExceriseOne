@@ -38,6 +38,7 @@ class FakeGitHub:
         self.headers: dict = {}
         self.trust_env = True
         self.per_page_override = per_page_override
+        self.login = "svc-bot"  # the account behind the token
 
     # ---- test helpers ---------------------------------------------------------------------
     def fail(self, method, path_regex, outcome, apply_first=False):
@@ -53,6 +54,7 @@ class FakeGitHub:
             "labels": [{"name": x} for x in labels],
             "state": state,
             "created_at": "2026-11-29T00:00:00Z",
+            "user": {"login": self.login},
         }
         self.comments[n] = []
         for name in labels:
@@ -121,7 +123,14 @@ class FakeGitHub:
             if method == "GET":
                 return self._page(self.comments[n], path, query)
             if method == "POST":
-                c = {"id": self.next_comment, "body": body["body"]}
+                ts = "2026-11-29T00:00:00Z"
+                c = {
+                    "id": self.next_comment,
+                    "body": body["body"],
+                    "user": {"login": self.login},
+                    "created_at": ts,
+                    "updated_at": ts,
+                }
                 self.next_comment += 1
                 self.comments[n].append(c)
                 return Resp(201, c)

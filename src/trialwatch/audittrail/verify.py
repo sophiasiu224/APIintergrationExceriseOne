@@ -11,8 +11,11 @@ Checks:
    → else LINE_INVALID.
 2. Chain: prev_hash links from the genesis hash, and each entry_hash = sha256(canonical entry
    without entry_hash) → else CHAIN_BROKEN. Nothing after a break is trusted or counted.
-3. Pairing (AUD-01): each `started` attempt has exactly one outcome later in the same run
-   → else OPEN_ATTEMPT, ORPHAN_OUTCOME or DUPLICATE_OUTCOME.
+   The file is streamed line by line with caps (LOG_TOO_LARGE, and LINE_INVALID for an
+   oversized line or a value Python can't parse), so a hostile log can't crash the verifier.
+3. Pairing (AUD-01): each `started` attempt has exactly one outcome later in the **same run**
+   → else OPEN_ATTEMPT, ORPHAN_OUTCOME or DUPLICATE_OUTCOME. Entries after a run's end, or a
+   run ID reused in another mode → RUN_ID_REUSED; a second start/end → DUPLICATE_RUN_MARKER.
 4. Runs: each run has a start and an end entry → else RUN_UNFINISHED (outcome `failed`). The
    outcome comes from `run_outcome`. Older end entries without it are derived (info → success,
    error → aborted) and counted in `derived_run_outcomes` [ASSUMPTION].
@@ -20,7 +23,10 @@ Checks:
    `anchor-comment` started entry, and its count equals that entry's position in the run
    → else ANCHOR_MISMATCH. An anchor for an unknown run → ANCHOR_UNKNOWN_RUN. An apply run whose
    anchor write succeeded but has no comment → ANCHOR_MISSING. With anchors=None (offline)
-   `anchors_verified` is null, never true.
+   `anchors_verified` is null, never true. Entries after the newest matching anchor are counted
+   in `unanchored_entries`; an apply write among them → UNANCHORED_WRITES, because nothing
+   outside the runtime protects it yet. The anchor author and edit checks are done by the
+   caller (commands._verify), which drops untrusted anchor comments before they get here.
 6. Duplicates (URS-04): an NCT with more than one successful create (apply) → duplicate_creates.
 7. Counts: apply runs only (dry-run excluded).
 
@@ -42,6 +48,7 @@ from trialwatch.audittrail.writer import ACTIONS, FIELD_PATTERNS, GENESIS, OUTCO
 
 SCHEMA_VERSION = "2"
 MAX_LOG_BYTES = 200 * 1024 * 1024
+MAX_LINE_BYTES = 64 * 1024  # one entry is well under 2 KiB
 MAX_LIST = 1000
 _BASE = {
     "ts": re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$"),
@@ -113,81 +120,110 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
         if len(issues) < MAX_LIST:
             issues.append({"code": code, "line": line})
 
+    # ---- read line by line (F4), with size caps (F3) ---------------------------------------
     entries: list[tuple[int, dict]] = []
     total_lines = 0
-    try:
-        if os.path.getsize(path) > MAX_LOG_BYTES:
-            raise OSError("too large")
-        with open(path, "rb") as fh:
-            raw_lines = fh.read().split(b"\n")
-    except FileNotFoundError:
-        raw_lines = []
     head = GENESIS
     chain_ok = True
-    for number, raw in enumerate(raw_lines, start=1):
-        if not raw.strip():
-            continue
-        total_lines += 1
-        if not chain_ok:
-            continue  # after a break nothing is trusted
-        try:
-            e = json.loads(raw.decode("ascii"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    read_bytes = 0
+    try:
+        fh = open(path, "rb")  # noqa: SIM115 - closed in finally
+    except FileNotFoundError:
+        fh = None
+    try:
+        for number, raw in enumerate(fh or [], start=1):
+            read_bytes += len(raw)
+            if read_bytes > MAX_LOG_BYTES:
+                issue("LOG_TOO_LARGE", number)
+                chain_ok = False
+                break
+            if not raw.strip():
+                continue
+            total_lines += 1
+            if not chain_ok:
+                continue  # after a break nothing is trusted
             e = None
-        if not _valid_entry(e):
-            issue("LINE_INVALID", number)
-            chain_ok = False
-            continue
-        body = {k: v for k, v in e.items() if k != "entry_hash"}
-        if (
-            e["prev_hash"] != head
-            or hashlib.sha256(_canonical(body)).hexdigest() != e["entry_hash"]
-        ):
-            issue("CHAIN_BROKEN", number)
-            chain_ok = False
-            continue
-        head = e["entry_hash"]
-        entries.append((number, e))
+            if len(raw) <= MAX_LINE_BYTES:
+                try:
+                    e = json.loads(raw.decode("ascii"))
+                except (UnicodeDecodeError, ValueError, RecursionError):
+                    e = None  # ValueError also covers integers over Python's digit limit (F3)
+            if not _valid_entry(e):
+                issue("LINE_INVALID", number)
+                chain_ok = False
+                continue
+            body = {k: v for k, v in e.items() if k != "entry_hash"}
+            if (
+                e["prev_hash"] != head
+                or hashlib.sha256(_canonical(body)).hexdigest() != e["entry_hash"]
+            ):
+                issue("CHAIN_BROKEN", number)
+                chain_ok = False
+                continue
+            head = e["entry_hash"]
+            entries.append((number, e))
+    finally:
+        if fh is not None:
+            fh.close()
     if total_lines == 0:
         issue("EMPTY_LOG")
 
-    # ---- pairing and runs ------------------------------------------------------------------
-    open_attempts: dict[str, int] = {}
-    closed: set[str] = set()
+    # ---- pairing within each run (F5) and run structure -------------------------------------
+    open_attempts: dict[tuple[str, str], int] = {}
+    closed: set[tuple[str, str]] = set()
     runs: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    anchor_points: dict[str, tuple[str, int]] = {}  # run → (entry_hash, position)
+    anchor_points: dict[str, tuple[str, int, int]] = {}  # run → (entry_hash, position, index)
     anchor_written: set[str] = set()
     position: Counter[str] = Counter()
-    for number, e in entries:
+    for index, (number, e) in enumerate(entries):
         rid = e["run_id"]
-        position[rid] += 1
         run = runs.get(rid)
         if run is None:
-            run = runs[rid] = {"dry_run": e["dry_run"], "end": None, "start": False, "code": None}
+            run = runs[rid] = {
+                "dry_run": e["dry_run"],
+                "end": None,
+                "start": False,
+                "code": None,
+                "writes": [],
+            }
             order.append(rid)
+        elif run["end"] is not None:
+            issue("RUN_ID_REUSED", number)  # entries after the run's end (F5)
+        elif e["dry_run"] != run["dry_run"]:
+            issue("RUN_ID_REUSED", number)
+        position[rid] += 1
         run["code"] = e["code_version"]
         op = e.get("op", "")
         if e["action"] == "run" and op.endswith("-start"):
+            if run["start"]:
+                issue("DUPLICATE_RUN_MARKER", number)
             run["start"] = True
         if e["action"] == "run" and op.endswith("-end"):
+            if run["end"] is not None:
+                issue("DUPLICATE_RUN_MARKER", number)
             run["end"] = e
         attempt = e.get("attempt_id")
         if attempt:
+            key = (rid, attempt)
             if e["outcome"] == "started":
-                open_attempts[attempt] = number
+                if key in open_attempts or key in closed:
+                    issue("DUPLICATE_OUTCOME", number)
+                open_attempts[key] = number
                 if op == "anchor-comment":
-                    anchor_points[rid] = (e["entry_hash"], position[rid])
-            elif attempt in open_attempts:
-                del open_attempts[attempt]
-                closed.add(attempt)
+                    anchor_points[rid] = (e["entry_hash"], position[rid], index)
+                elif not e["dry_run"]:
+                    run["writes"].append(index)
+            elif key in open_attempts:
+                del open_attempts[key]
+                closed.add(key)
                 if op == "anchor-comment" and e["outcome"] == "ok":
                     anchor_written.add(rid)
-            elif attempt in closed:
+            elif key in closed:
                 issue("DUPLICATE_OUTCOME", number)
             else:
-                issue("ORPHAN_OUTCOME", number)
-    for _attempt, number in sorted(open_attempts.items(), key=lambda x: x[1]):
+                issue("ORPHAN_OUTCOME", number)  # includes an outcome in a different run
+    for _key, number in sorted(open_attempts.items(), key=lambda x: x[1]):
         issue("OPEN_ATTEMPT", number)
 
     run_list = []
@@ -197,7 +233,7 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
         end = run["end"]
         if end is None or not run["start"]:
             outcome = "failed"
-            issue("RUN_UNFINISHED")
+            issue("RUN_UNFINISHED", _first_line(entries, rid))
         elif "run_outcome" in end:
             outcome = end["run_outcome"]
         else:
@@ -205,12 +241,14 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
             outcome = "success" if end["outcome"] == "info" else "aborted"
         run_list.append({"run_id": rid, "dry_run": run["dry_run"], "outcome": outcome})
 
-    # ---- anchors -------------------------------------------------------------------------------
+    # ---- anchors and the unanchored tail (F1) ---------------------------------------------------
     anchors_verified: bool | None = None
     anchors_checked = 0
+    unanchored_entries: int | None = None
     if anchors is not None:
         anchors_verified = True
         seen_runs = set()
+        last_index = -1  # index of the newest entry covered by a matching anchor
         for a in anchors:
             point = anchor_points.get(a["run"])
             if point is None:
@@ -219,14 +257,24 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
                     anchors_verified = False
                 continue
             seen_runs.add(a["run"])
-            if point != (a["head"], a["entries"]):
+            if (point[0], point[1]) != (a["head"], a["entries"]):
                 issue("ANCHOR_MISMATCH")
                 anchors_verified = False
             else:
                 anchors_checked += 1
+                last_index = max(last_index, point[2])
         for _rid in sorted(anchor_written - seen_runs):
             issue("ANCHOR_MISSING")
             anchors_verified = False
+        unanchored_entries = len(entries) - (last_index + 1)
+        # Writes after the newest anchor aren't protected by it: someone with access to the
+        # trail could cut or rewrite them undetected. Normal runs end with only the anchor's
+        # own outcome and the end entry after their anchor, which aren't writes.
+        for rid in order:
+            writes = [i for i in runs[rid]["writes"] if i > last_index]
+            if writes:
+                issue("UNANCHORED_WRITES", entries[writes[0]][0])
+                anchors_verified = False
 
     # ---- counts (apply only) and duplicates -----------------------------------------------------
     actions = dict.fromkeys(("create", "comment", "unchanged", "quarantined", "error"), 0)
@@ -264,6 +312,7 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
         "entries": total_lines,
         "anchors_verified": anchors_verified,
         "anchors_checked": anchors_checked,
+        "unanchored_entries": unanchored_entries,
         "open_attempts": len(open_attempts),
         "derived_run_outcomes": derived,
         "issues": issues,
@@ -273,6 +322,13 @@ def verify_log(path: str, anchors: list[dict[str, Any]] | None) -> dict[str, Any
         "first_ts": _ts(entries[0][1]["ts"]) if entries else None,
         "last_ts": _ts(entries[-1][1]["ts"]) if entries else None,
     }
+
+
+def _first_line(entries: list[tuple[int, dict]], rid: str) -> int | None:
+    for number, e in entries:
+        if e["run_id"] == rid:
+            return number
+    return None
 
 
 def _ts(value: str) -> str:

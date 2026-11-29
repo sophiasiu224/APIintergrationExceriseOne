@@ -27,6 +27,7 @@ VALID = {
     "entries": 45,
     "anchors_verified": True,
     "anchors_checked": 1,
+    "unanchored_entries": 2,
     "open_attempts": 0,
     "derived_run_outcomes": 0,
     "issues": [],
@@ -114,6 +115,13 @@ class CheckAuditSummaryTests(unittest.TestCase):
         self.assertIn("issues[0].code bad_enum", out)
         self.assertIn("issues[1].line bad_line", out)
         self.assertNotIn("APPROVED", out)
+
+    def test_unanchored_entries_is_int_or_null(self):
+        doc = copy.deepcopy(VALID)
+        doc["unanchored_entries"] = None
+        self.assertEqual(run(doc), (0, "PASS\n"))
+        doc["unanchored_entries"] = -1
+        self.assertIn("unanchored_entries not_non_negative_int_or_null", run(doc)[1])
 
     def test_valid_issue_list_passes(self):
         doc = copy.deepcopy(VALID)
