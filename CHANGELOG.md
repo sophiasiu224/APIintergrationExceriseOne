@@ -5,6 +5,31 @@ All notable changes to this project are recorded here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Added
+- GitHub Issues sink and sync engine (Modules 3–4). Ref: URS-04 to URS-15, RSK-01 to RSK-04, RSK-09 to RSK-14, ADR-0001 D4/D5/D7/D10, api-client-standards REL-01 to REL-10, SEC-01 to SEC-07, AUD-01 to AUD-06.
+  - `sink/github.py`:
+    - Reads: GET only, with timeouts, bounded retry and backoff, rate-limit waits capped at 15 min, and fail-closed `Link` pagination. Pull requests are excluded.
+    - Writes: one write gate, refused without `--apply`. Each write is sent once and classified `ok`/`rejected`/`deferred`/`ambiguous`, never resent.
+    - Connection: https to api.github.com only, pinned `X-GitHub-Api-Version`, no env proxies or `.netrc`.
+  - `sink/render.py`: title, body, change comment and anchor text. Neutralises mentions, `#refs`, URLs, Markdown and HTML, and caps lengths. Strict marker grammar. Label catalogue with 14 `status:*` labels.
+  - `sync/index.py`:
+    - Valid markers are indexed under their NCT.
+    - `DUPLICATE_MARKER` and `MARKER_INVALID` block the NCT; the title `[NCT…]` is the fallback when a marker is damaged.
+    - `UNIDENTIFIABLE_ISSUE` goes to the exception report.
+  - `sync/planner.py`: a pure function that plans create, change, unchanged, blocked or regression for each study.
+  - `sync/executor.py`:
+    - Audit `started` before each write and an outcome after.
+    - Dry-run records `would-*`.
+    - An ambiguous create or comment is reconciled by reading back its `req` ID. A change is comment then PATCH, with patch-only if the comment already exists.
+    - Pacing 8 s, budget 400, circuit breaker min(5, 10%).
+  - `sync/setup.py`: `trialwatch setup` creates the label catalogue and the locked anchor issue. The anchor comment records the chain head after each apply run.
+  - `audittrail/writer.py`: append-only JSONL with allow-listed fields, fsync, and a hash chain continued across runs. Stops all writes if an append fails.
+  - `lock.py`: an exclusive run lock. A stale lock is reported, never broken.
+  - `report.py`: the per-run exception report.
+  - `config.py`: settings from env only, with the token redacted from repr. `--env-file` sets names only and never echoes values. Apply is refused on an unknown or dirty code version.
+  - `commands.py` and the CLI: `trialwatch setup [--apply]` and `trialwatch sync [--apply] [--only NCT…] [--env-file PATH]`. `--ai` is refused until Module 5.
+- `docs/issue-format.md`: issue structure, the seven decisions, exception codes, retry rules, assumptions and [VERIFY] items.
+- Tests: 47 new (`tests/test_sink_render.py`, `tests/test_sync_e2e.py`, and `tests/fake_github.py`, an in-memory GitHub). They cover dry-run with zero writes, create and anchor, the hash chain, idempotent rerun, change, patch-only recovery, date regression, an ambiguous create reconciled and an unconfirmed one not resent, rate-limit deferral, failed lookups blocking writes, the circuit breaker, damaged and duplicate markers, setup, the lock, `--only`, and the token never appearing in output, audit, reports or logs. Ref: TST-01, TST-03.
+
 - `src/trialwatch/source/ctgov.py`: the ClinicalTrials.gov API v2 client, GET only.
   - Timeouts: (5 s connect, 30 s read) on every call.
   - Retries: up to 3 attempts on connection errors, timeouts and HTTP 429/502/503/504. Waits are exponential backoff (2 s base, 50–100% jitter, 60 s cap) or the server's `Retry-After` (capped at 60 s). Other 4xx, 500 and TLS errors are never retried.
@@ -88,6 +113,8 @@ Fixes for security review `docs/security-reviews/2026-11-29-chore-skeleton-and-c
 - F6: the injection test constant in `test_check_audit_summary.py` is marked as a deliberate test vector and built from fragments. Ref: POL-VAL-001 §8.4.
 
 ### Changed
+- `.gitignore` and the pre-commit file guard now also cover `reports/` (exception reports) and `dead-letter/`. Ref: URS-15, POL-VAL-001 §8.5.
+- `quarantine.validate_items` takes an optional callback, so each quarantined record also gets an audit entry. Ref: URS-12.
 - ADR-0001 D3 and §2b: the audit-trail package is renamed `audittrail`, because any folder named `audit/` is gitignored and blocked by the guards. `CLAUDE.md` adds the current state, set-up commands and the automatic checks. Ref: URS-12, POL-VAL-001 §8.5.
 - `docs/adr/0001-tech-choices.md`: adds §2b, a worked example following real study NCT06323876 (live values from 2026-11-29, real fingerprint and AI input hashes) through three runs: create with AI draft, unchanged, and a mock status change with a grounding failure. It shows validation, a dead-letter example, the audit entries before and after each write, the issue payload, the anchor, two failure variants, the audit summary, and a table of where each value ends up. Mock values are labelled. Ref: URS-04–07, URS-12, URS-16–19, RSK-01, RSK-04, RSK-05.
 - `docs/adr/0001-tech-choices.md`: D5 adds the `req` ID and read-to-settle after uncertain writes, plus write pacing and the write budget. D7 adds the `request_id` field. The D10 write and rate-limit rows are updated, and the §5 open items are closed or narrowed. Ref: URS-07, URS-08, RSK-01, RSK-12.

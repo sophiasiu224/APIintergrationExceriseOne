@@ -53,8 +53,8 @@ repos:
         always_run: true
         stages: [pre-push]
       - id: forbid-runtime-and-secret-files
-        name: Refuse .env, state/ and audit/ files
+        name: Refuse .env and runtime-data files
         language: fail
-        entry: "Refused: .env, state/ and audit/ files must never be committed (URS-15, POL-VAL-001 §8.5)."
-        files: '(^|/)(\.env(\..+)?$|state/|audit/)'
+        entry: "Refused: .env and runtime data (state, audit, reports, dead-letter) must never be committed (URS-15, POL-VAL-001 §8.5)."
+        files: '(^|/)(\.env(\..+)?$|state/|audit/|reports/|dead-letter/)'
         exclude: '(^|/)\.env\.example$'

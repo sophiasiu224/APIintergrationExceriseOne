@@ -18,6 +18,7 @@ secrets*.json
 state/
 audit/
 dead-letter/
+reports/
 
 # --- Logs ----------------------------------------------------------------
 *.log

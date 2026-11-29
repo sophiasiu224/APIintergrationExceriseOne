@@ -53,6 +53,28 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     fetch = sub.add_parser("fetch", help="read-only: fetch and validate studies, print a summary")
     fetch.add_argument("--dead-letter-dir", default="dead-letter", help="quarantine folder")
+    for name, help_text in (
+        ("setup", "create the label catalogue and the locked audit-anchor issue"),
+        ("sync", "sync studies into GitHub Issues"),
+    ):
+        p = sub.add_parser(name, help=help_text + " (dry-run unless --apply)")
+        p.add_argument("--apply", action="store_true", help="perform writes (default: dry-run)")
+        p.add_argument("--env-file", help="read KEY=VALUE settings from this file first")
+        if name == "sync":
+            p.add_argument(
+                "--only",
+                action="append",
+                default=[],
+                metavar="NCT_ID",
+                help="limit writes to these studies (repeatable); the index still reads all",
+            )
+            p.add_argument("--dead-letter-dir", default="dead-letter", help="quarantine folder")
+            p.add_argument(
+                "--ai",
+                action=argparse.BooleanOptionalAction,
+                default=False,
+                help="draft AI summaries (not implemented yet: refused)",
+            )
     return parser
 
 
@@ -142,10 +164,17 @@ def _emit(summary: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "fetch":
+    if args.command in ("fetch", "setup", "sync"):
         configure_logging()
+        from trialwatch import commands
+
+        handler = {
+            "fetch": run_fetch,
+            "setup": commands.run_setup_command,
+            "sync": commands.run_sync_command,
+        }[args.command]
         try:
-            return run_fetch(args)
+            return handler(args)
         except Exception as exc:  # last-resort guard: fixed code + type name, no traceback data
             print(f"INTERNAL_ERROR {type(exc).__name__}", file=sys.stderr)
             return EXIT_INTERNAL

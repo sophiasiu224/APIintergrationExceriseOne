@@ -63,7 +63,7 @@ class ValidationOutcome:
         return self.quarantined + self.duplicates
 
 
-def validate_items(items, writer: QuarantineWriter) -> ValidationOutcome:
+def validate_items(items, writer: QuarantineWriter, on_quarantine=None) -> ValidationOutcome:
     """Validate each (page_index, item_index, raw) item. One bad record never stops the run.
 
     Invalid records go to the dead-letter file. A second copy of the same NCT ID is dropped
@@ -77,6 +77,8 @@ def validate_items(items, writer: QuarantineWriter) -> ValidationOutcome:
             study = parse_study(raw)
         except RecordInvalid as exc:
             writer.add(raw, exc, page_index, item_index)
+            if on_quarantine is not None:  # e.g. one audit entry per quarantined record
+                on_quarantine(_safe_nct(raw), exc.reason_code)
             out.quarantined += 1
             out.reasons[exc.reason_code] = out.reasons.get(exc.reason_code, 0) + 1
             continue
