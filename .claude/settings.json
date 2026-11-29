@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": ["Read(./.env)", "Read(./.env.*)", "Read(./audit/**)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash|PowerShell|Grep|Glob",
+        "hooks": [ { "type": "command", "command": "python -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_audit_access.py\"" },
+                   { "type": "command", "command": "python -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_env_access.py\"" } ] },
+      { "matcher": "Bash|PowerShell",
+        "hooks": [ { "type": "command", "command": "python -I \"$HOME/.claude/security-reviewer/scripts/pr_gate.py\"" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write",
+        "hooks": [ { "type": "command", "command": "ruff check --fix . || true" } ] }
+    ]
+  }
+}

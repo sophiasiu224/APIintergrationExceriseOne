@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- `.gitignore`: keeps `.env*` (except `.env.example`), key and credential files, `state/`, `audit/`, `dead-letter/`, logs, venvs and caches out of git. Ref: URS-15, RSK-03, RSK-04, POL-VAL-001 §8.5.
+- `.pre-commit-config.yaml` (pre-commit 4.7.0): runs on every commit. Includes pre-commit-hooks v6.0.0 (private-key detection, large files, merge conflicts, YAML/JSON/TOML, whitespace, no direct commits to `main`), ruff v0.17.6 (lint with fix, format), gitleaks v8.30.1, and a local hook that refuses `.env`, `state/` and `audit/` files even if force-added. Verified: a fake `ghp_` token was blocked (rule `github-pat`) and a force-added `state/` file was refused. Ref: URS-15, URS-22, RSK-03, POL-VAL-001 §11. One-time exception: the starting commit on `main` (`.gitignore` only) skipped `no-commit-to-branch`, because a PR needs `main` to exist first. All later changes go through PRs.
+- `ruff.toml`: targets py313 with line length 100. Rules E, W, F, I, B, UP and S (security), with S101 allowed in tests. Ref: URS-22.
+- `requirements-dev.txt`: pins pre-commit 4.7.0 and ruff 0.17.6. Ref: URS-22.
+- `.github/pull_request_template.md`: the review checklist every PR must complete (change control, safety, evidence, review). Ref: URS-22, POL-VAL-001 §11.
+- `.github/CODEOWNERS`: `@sophiasiu224` is the named approver for all paths, with sensitive paths listed explicitly. Ref: URS-22, POL-VAL-001 §4. Self-approval is not possible on GitHub [ASSUMPTION: solo-practice exception to be set in Module 1].
+- `.claude/hooks/block_env_access.py` + tests (10 tests across both hook suites pass): PreToolUse hook on Bash/PowerShell/Grep/Glob, registered in `.claude/settings.json`, that blocks agent access to `.env`, `.env.example`, `.env.local` and similar files. It closes the gap where the Read deny rule did not cover shell commands such as `cat .env`. Never echoes the input. Defence in depth only: it does not stop shell obfuscation or reading of the process environment. Ref: URS-15, RSK-03.
+- `.gitattributes`: forces LF line endings for text files regardless of the machine's `core.autocrlf`. Windows scripts stay CRLF and binaries are left untouched. Ref: URS-21, RSK-09, RSK-14.
+- `docs/risk-assessment.md` (RA-TW-001 v0.1, draft): 14 failure modes (RSK-01 to RSK-14) with inherent and residual impact × likelihood scores, controls, linked URS IDs and planned tests. Two residual Medium risks (RSK-05 AI, RSK-13 unattended failure) are proposed for System Owner acceptance. Marked AI-assisted draft. Ref: POL-VAL-001 §5, §9.1, §10.
+- `docs/URS.md` (URS-TW-001 v0.1, draft): 22 testable user requirements (URS-01 to URS-22) with acceptance criteria and criticality, derived from `brief.md`. Marked AI-assisted draft. Ref: POL-VAL-001 §6 (row 2), §7.6–7.7, §9.3.
+- `docs/policy/validation-policy.md` (POL-VAL-001): mock validation policy (tiers, required pack sections, evidence rules, audit-trail controls, QA escalation triggers). Marked mock, not approved.
+- `.claude/skills/validation-pack/`: project skill that assembles a proportionate validation pack and ends at "Ready for review" or "Blocked — escalated to QA"; never approves. Ref: POL-VAL-001 §4, §6, §10.
+- `.claude/agents/test-writer.md`: black-box test-writer subagent. It writes `unittest` tests from URS and risk IDs without reading implementation code, for one ID or as a `sweep` of all IDs. It is dry-run unless `--apply` is given, proposes rewording for untestable requirements and never edits source docs. Each run writes a new coverage table to `docs/validation/coverage/`. Ref: POL-VAL-001 §6 (row 2, traceability), §7.5–7.7. Its "no reading implementation" rule is enforced by instruction only [ASSUMPTION: no hook yet].
+- `check_audit_summary.py` + tests: stdlib validator for the audit-summary JSON (schema v1); never echoes field values. Ref: POL-VAL-001 §8.3–8.4; risk: audit tampering / prompt injection.
+- `.claude/hooks/block_audit_access.py` + tests: PreToolUse hook blocking Bash/PowerShell/Grep/Glob access to `audit/`. Defence in depth only. Ref: POL-VAL-001 §8.5.
+- `.claude/settings.json`: PreToolUse hook running `pr_gate.py` from the user-level `security-reviewer` subagent's scripts. It refuses agent `gh pr create` until a fresh report in `docs/security-reviews/` has verdict `ready-for-human-review`. It stops only the agent, and humans can still open PRs. The reviewer is a read-only subagent with a guard hook limiting it to read-only git, the pre-scan and writing one new report. Ref: POL-VAL-001 §11 [ASSUMPTION: no section covers pre-PR security review]; risk: secret leakage, over-privilege, prompt injection. The hook path uses `$HOME`, so no personal username is committed. It was tested on Windows: the gate refused `gh pr create` with `SECREV-GATE-NO-REPORT`. It still depends on a user-level install [VERIFY: move the agent and scripts into the repo before others clone it].
+
+### Changed
+- `check_audit_summary.py`: unused loop variable renamed to `_`, with a comment explaining that unknown key names are deliberately never printed. Layout reformatted by ruff. No behaviour change, and 7/7 tests pass. Ref: POL-VAL-001 §8.4, §11.
+- `test_check_audit_summary.py` and `test_block_audit_access.py`: docstring wrapped and layout reformatted by ruff. No behaviour change, and 5/5 hook tests pass. Ref: POL-VAL-001 §11.

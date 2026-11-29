@@ -1,0 +1,72 @@
+"""Tests for block_env_access.py. Ref: URS-15, RSK-03.
+
+Run: python -I -m unittest discover -s .claude/hooks -p "test_*.py"
+"""
+
+import io
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import block_env_access as hook  # noqa: E402
+
+
+def run(tool_input):
+    stdin = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": tool_input, "cwd": "C:/p"}))
+    err = io.StringIO()
+    with mock.patch("sys.stdin", stdin), mock.patch("sys.stderr", err):
+        return hook.main(), err.getvalue()
+
+
+class BlockEnvAccessTests(unittest.TestCase):
+    def test_blocks_shell_reads_of_env_files(self):
+        for cmd in (
+            "cat .env",
+            "cat ./.env",
+            "type .env",
+            "Get-Content .\\.env",
+            'cat "C:/p/.env"',
+            "cat C:\\p\\.env",
+            "cat .env.example",
+            "head -1 .env.local",
+            "cp .env /tmp/x",
+            "grep TOKEN .env",
+            "findstr TOKEN .env",
+            "python -c \"print(open('.env').read())\"",
+            "ls .env-backup",
+        ):
+            self.assertEqual(run({"command": cmd})[0], 2, cmd)
+
+    def test_blocks_grep_and_glob_fields(self):
+        self.assertEqual(run({"pattern": "TOKEN", "path": ".env"})[0], 2)
+        self.assertEqual(run({"pattern": "**/.env*"})[0], 2)
+        self.assertEqual(run({"file_path": "C:/p/.env.example"})[0], 2)
+
+    def test_allows_lookalikes(self):
+        for cmd in (
+            ".venv/Scripts/ruff check .",
+            "python -c \"import os; os.environ.get('X')\"",
+            "$env:SKIP='no-commit-to-branch'",
+            "ls .envrc",
+            "cat config/dev.env.txt",
+            "pip install python-dotenv",
+            "git status --short",
+        ):
+            self.assertEqual(run({"command": cmd})[0], 0, cmd)
+
+    def test_message_never_echoes_input(self):
+        code, err = run({"command": "cat .env # MARKER-XYZ"})
+        self.assertEqual(code, 2)
+        self.assertNotIn("MARKER-XYZ", err)
+        self.assertNotIn("cat", err)
+
+    def test_bad_stdin_does_not_block(self):
+        with mock.patch("sys.stdin", io.StringIO("not json")):
+            self.assertEqual(hook.main(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

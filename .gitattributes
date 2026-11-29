@@ -1,0 +1,19 @@
+# Line endings: store and check out text files with LF on every machine, overriding the local
+# core.autocrlf setting. Keeps hashes, fingerprints and diffs stable and shell scripts working in
+# Linux containers. Ref: URS-21, RSK-09, RSK-14.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# Binary files: never converted or diffed as text.
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.whl  binary

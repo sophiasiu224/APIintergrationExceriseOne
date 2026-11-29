@@ -1,0 +1,42 @@
+# Checks that run on every `git commit`. A failing check refuses the commit.
+# Ref: URS-15 (no secrets), URS-22 (controlled change), RSK-03, POL-VAL-001 §11.
+# Versions pinned 2026-11-29 to the latest releases. Keep ruff in step with requirements-dev.txt.
+minimum_pre_commit_version: "4.7.0"
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+      - id: no-commit-to-branch
+        args: ["--branch", "main"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: forbid-runtime-and-secret-files
+        name: Refuse .env, state/ and audit/ files
+        language: fail
+        entry: "Refused: .env, state/ and audit/ files must never be committed (URS-15, POL-VAL-001 §8.5)."
+        files: '(^|/)(\.env(\..+)?$|state/|audit/)'
+        exclude: '(^|/)\.env\.example$'
